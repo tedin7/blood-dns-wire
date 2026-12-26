@@ -36,7 +36,7 @@ Full typed encode/decode round-trip support:
 Add from Git (pinned to a tag or full commit SHA):
 
 ```sh
-blood pkg add github:tedin7/blood-dns-wire@v0.1.0
+blood pkg add github:tedin7/blood-dns-wire@v0.1.0 --name dns_wire
 ```
 
 Required capabilities for the root library:
