@@ -1,0 +1,397 @@
+namespace dns_wire;
+// Properly escaped JSON serializers for DNS wire messages and email diagnostics.
+// Uses std.json.push_str for RFC 8259 string escaping. Zero unsafe, caps: [].
+
+fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    std.json.push_str(mut out, s)
+}
+
+fn push_json_bool(mut out: std.bytes.Bytes, v: bool) {
+    out.push_str(if (v) { "true" } else { "false" })
+}
+
+fn push_json_diagnostics(mut out: std.bytes.Bytes, items: Vec<Diagnostic>) {
+    out.push_byte('[')
+    for i in 0..items.len() {
+        if (i > 0) {
+            out.push_byte(',')
+        }
+        out.push_str("{\"code\":")
+        push_json_str(mut out, items[i].code)
+        out.push_str(",\"message\":")
+        push_json_str(mut out, items[i].message)
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+fn push_json_str_vec(mut out: std.bytes.Bytes, items: Vec<str>) {
+    out.push_byte('[')
+    for i in 0..items.len() {
+        if (i > 0) {
+            out.push_byte(',')
+        }
+        push_json_str(mut out, items[i])
+    }
+    out.push_byte(']')
+}
+
+fn push_json_hex_bytes(mut out: std.bytes.Bytes, data: [u8]) {
+    out.push_byte('"')
+    for i in 0..data.len() {
+        out.push_hex(data[i].to_u64(), 2, .Lower)
+    }
+    out.push_byte('"')
+}
+
+fn push_json_rdata(mut out: std.bytes.Bytes, rdata: RData) {
+    match (rdata) {
+        .A(ip) => {
+            out.push_str("{\"type\":\"A\",\"address\":")
+            push_json_str(mut out, format_ipv4(ip[0], ip[1], ip[2], ip[3]))
+            out.push_byte('}')
+        },
+        .AAAA(ip) => {
+            out.push_str("{\"type\":\"AAAA\",\"address\":")
+            push_json_str(mut out, format_ipv6(ip))
+            out.push_byte('}')
+        },
+        .NS(name) => {
+            out.push_str("{\"type\":\"NS\",\"nsdname\":")
+            push_json_str(mut out, name)
+            out.push_byte('}')
+        },
+        .CNAME(name) => {
+            out.push_str("{\"type\":\"CNAME\",\"cname\":")
+            push_json_str(mut out, name)
+            out.push_byte('}')
+        },
+        .PTR(name) => {
+            out.push_str("{\"type\":\"PTR\",\"ptrdname\":")
+            push_json_str(mut out, name)
+            out.push_byte('}')
+        },
+        .SOA { mname, rname, serial, refresh, retry, expire, minimum } => {
+            out.push_str("{\"type\":\"SOA\",\"mname\":")
+            push_json_str(mut out, mname)
+            out.push_str(",\"rname\":")
+            push_json_str(mut out, rname)
+            out.push_str(",\"serial\":")
+            out.push_u64(serial.to_u64())
+            out.push_str(",\"refresh\":")
+            out.push_u64(refresh.to_u64())
+            out.push_str(",\"retry\":")
+            out.push_u64(retry.to_u64())
+            out.push_str(",\"expire\":")
+            out.push_u64(expire.to_u64())
+            out.push_str(",\"minimum\":")
+            out.push_u64(minimum.to_u64())
+            out.push_byte('}')
+        },
+        .MX { preference, exchange } => {
+            out.push_str("{\"type\":\"MX\",\"preference\":")
+            out.push_u64(preference.to_u64())
+            out.push_str(",\"exchange\":")
+            push_json_str(mut out, exchange)
+            out.push_byte('}')
+        },
+        .TXT(chunks) => {
+            out.push_str("{\"type\":\"TXT\",\"chunks\":")
+            push_json_str_vec(mut out, chunks)
+            out.push_str(",\"text\":")
+            push_json_str(mut out, std.text.join(chunks, ""))
+            out.push_byte('}')
+        },
+        .SRV { priority, weight, port, target } => {
+            out.push_str("{\"type\":\"SRV\",\"priority\":")
+            out.push_u64(priority.to_u64())
+            out.push_str(",\"weight\":")
+            out.push_u64(weight.to_u64())
+            out.push_str(",\"port\":")
+            out.push_u64(port.to_u64())
+            out.push_str(",\"target\":")
+            push_json_str(mut out, target)
+            out.push_byte('}')
+        },
+        .CAA { flags, tag, value } => {
+            out.push_str("{\"type\":\"CAA\",\"flags\":")
+            out.push_u64(flags.to_u64())
+            out.push_str(",\"tag\":")
+            push_json_str(mut out, tag)
+            out.push_str(",\"value_hex\":")
+            push_json_hex_bytes(mut out, value.view_of())
+            out.push_str(",\"value\":")
+            match (try { std.text.from_utf8_slice(value.view_of())? }) {
+                .Ok(as_text) => push_json_str(mut out, as_text),
+                .Err(_) => out.push_str("null"),
+            }
+            out.push_byte('}')
+        },
+        .Raw { rrtype, data } => {
+            out.push_str("{\"type\":\"TYPE")
+            out.push_u64(rrtype.to_u64())
+            out.push_str("\",\"rrtype\":")
+            out.push_u64(rrtype.to_u64())
+            out.push_str(",\"data_hex\":")
+            push_json_hex_bytes(mut out, data.view_of())
+            out.push_byte('}')
+        },
+    }
+}
+
+fn push_json_records(mut out: std.bytes.Bytes, records: Vec<DnsRecord>) {
+    out.push_byte('[')
+    for i in 0..records.len() {
+        if (i > 0) {
+            out.push_byte(',')
+        }
+        let r = records[i]
+        out.push_str("{\"name\":")
+        push_json_str(mut out, r.name)
+        out.push_str(",\"type\":")
+        push_json_str(mut out, r.rrtype.name())
+        out.push_str(",\"type_code\":")
+        out.push_u64(r.rrtype.to_u16().to_u64())
+        out.push_str(",\"class\":")
+        out.push_u64(r.rclass.to_u64())
+        out.push_str(",\"ttl\":")
+        out.push_u64(r.ttl.to_u64())
+        out.push_str(",\"rdata\":")
+        push_json_rdata(mut out, r.rdata)
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+pub fn dns_message_to_json(msg: DnsMessage) -> str {
+    let out = std.bytes.Bytes.new()
+    let h = msg.header
+    out.push_str("{\"ok\":true,\"header\":{\"id\":")
+    out.push_u64(h.id.to_u64())
+    out.push_str(",\"qr\":")
+    push_json_bool(mut out, h.qr)
+    out.push_str(",\"opcode\":")
+    push_json_str(mut out, h.opcode.name())
+    out.push_str(",\"aa\":")
+    push_json_bool(mut out, h.aa)
+    out.push_str(",\"tc\":")
+    push_json_bool(mut out, h.tc)
+    out.push_str(",\"rd\":")
+    push_json_bool(mut out, h.rd)
+    out.push_str(",\"ra\":")
+    push_json_bool(mut out, h.ra)
+    out.push_str(",\"z\":")
+    push_json_bool(mut out, h.z)
+    out.push_str(",\"ad\":")
+    push_json_bool(mut out, h.ad)
+    out.push_str(",\"cd\":")
+    push_json_bool(mut out, h.cd)
+    out.push_str(",\"rcode\":")
+    push_json_str(mut out, h.rcode.name())
+    out.push_str(",\"rcode_num\":")
+    out.push_u64(h.rcode.to_u8().to_u64())
+    out.push_str(",\"qdcount\":")
+    out.push_u64(h.qdcount.to_u64())
+    out.push_str(",\"ancount\":")
+    out.push_u64(h.ancount.to_u64())
+    out.push_str(",\"nscount\":")
+    out.push_u64(h.nscount.to_u64())
+    out.push_str(",\"arcount\":")
+    out.push_u64(h.arcount.to_u64())
+    out.push_str("},\"questions\":[")
+    for i in 0..msg.questions.len() {
+        if (i > 0) {
+            out.push_byte(',')
+        }
+        let q = msg.questions[i]
+        out.push_str("{\"name\":")
+        push_json_str(mut out, q.name)
+        out.push_str(",\"type\":")
+        push_json_str(mut out, q.qtype.name())
+        out.push_str(",\"type_code\":")
+        out.push_u64(q.qtype.to_u16().to_u64())
+        out.push_str(",\"class\":")
+        out.push_u64(q.qclass.to_u64())
+        out.push_byte('}')
+    }
+    out.push_str("],\"answers\":")
+    push_json_records(mut out, msg.answers)
+    out.push_str(",\"authorities\":")
+    push_json_records(mut out, msg.authorities)
+    out.push_str(",\"additionals\":")
+    push_json_records(mut out, msg.additionals)
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+pub fn dns_parse_response_json(packet: [u8]) -> str {
+    let msg = decode_message(packet) catch {
+        e => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("{\"ok\":false,\"error\":")
+            push_json_str(mut out, e.message())
+            out.push_byte('}')
+            return out.into_str_lossy()
+        }
+    }
+    dns_message_to_json(msg)
+}
+
+pub fn spf_report_to_json(r: SpfReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"valid\":")
+    push_json_bool(mut out, r.valid)
+    out.push_str(",\"version_ok\":")
+    push_json_bool(mut out, r.version_ok)
+    out.push_str(",\"record_len\":")
+    out.push_u64(r.record_len)
+    out.push_str(",\"lookup_count\":")
+    out.push_u64(r.lookup_count)
+    out.push_str(",\"lookup_limit_exceeded\":")
+    push_json_bool(mut out, r.lookup_limit_exceeded)
+    out.push_str(",\"void_lookup_risk\":")
+    push_json_bool(mut out, r.void_lookup_risk)
+    out.push_str(",\"has_all\":")
+    push_json_bool(mut out, r.has_all)
+    out.push_str(",\"all_qualifier\":")
+    match (r.all_qualifier) {
+        .Some(q) => push_json_str(mut out, q.name()),
+        .None => out.push_str("null"),
+    }
+    out.push_str(",\"has_redirect\":")
+    push_json_bool(mut out, r.has_redirect)
+    out.push_str(",\"redirect_domain\":")
+    push_json_str(mut out, r.redirect_domain)
+    out.push_str(",\"has_exp\":")
+    push_json_bool(mut out, r.has_exp)
+    out.push_str(",\"has_ptr\":")
+    push_json_bool(mut out, r.has_ptr)
+    out.push_str(",\"mechanisms\":[")
+    for i in 0..r.mechanisms.len() {
+        if (i > 0) {
+            out.push_byte(',')
+        }
+        let m = r.mechanisms[i]
+        out.push_str("{\"qualifier\":")
+        push_json_str(mut out, m.qualifier.symbol())
+        out.push_str(",\"qualifier_name\":")
+        push_json_str(mut out, m.qualifier.name())
+        out.push_str(",\"kind\":")
+        push_json_str(mut out, m.kind.name())
+        out.push_str(",\"value\":")
+        push_json_str(mut out, m.value)
+        out.push_str(",\"raw\":")
+        push_json_str(mut out, m.raw)
+        out.push_str(",\"counts_lookup\":")
+        push_json_bool(mut out, m.counts_lookup)
+        out.push_byte('}')
+    }
+    out.push_str("],\"modifiers\":[")
+    for i in 0..r.modifiers.len() {
+        if (i > 0) {
+            out.push_byte(',')
+        }
+        let md = r.modifiers[i]
+        out.push_str("{\"name\":")
+        push_json_str(mut out, md.name)
+        out.push_str(",\"value\":")
+        push_json_str(mut out, md.value)
+        out.push_byte('}')
+    }
+    out.push_str("],\"warnings\":")
+    push_json_diagnostics(mut out, r.warnings)
+    out.push_str(",\"errors\":")
+    push_json_diagnostics(mut out, r.errors)
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+pub fn spf_analyze_json(record: str) -> str {
+    spf_report_to_json(analyze_spf(record))
+}
+
+pub fn dmarc_report_to_json(r: DmarcReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"valid\":")
+    push_json_bool(mut out, r.valid)
+    out.push_str(",\"version_ok\":")
+    push_json_bool(mut out, r.version_ok)
+    out.push_str(",\"p\":")
+    push_json_str(mut out, r.p.name())
+    out.push_str(",\"sp\":")
+    if (r.has_sp) {
+        push_json_str(mut out, r.sp.name())
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"pct\":")
+    out.push_u64(r.pct.to_u64())
+    out.push_str(",\"adkim\":")
+    push_json_str(mut out, r.adkim.name())
+    out.push_str(",\"aspf\":")
+    push_json_str(mut out, r.aspf.name())
+    out.push_str(",\"rua\":")
+    push_json_str_vec(mut out, r.rua)
+    out.push_str(",\"ruf\":")
+    push_json_str_vec(mut out, r.ruf)
+    out.push_str(",\"fo\":")
+    push_json_str(mut out, r.fo)
+    out.push_str(",\"rf\":")
+    push_json_str(mut out, r.rf)
+    out.push_str(",\"ri\":")
+    out.push_u64(r.ri)
+    out.push_str(",\"score\":")
+    out.push_u64(r.score.to_u64())
+    out.push_str(",\"grade\":")
+    push_json_str(mut out, r.grade)
+    out.push_str(",\"strength\":")
+    push_json_str(mut out, r.strength)
+    out.push_str(",\"warnings\":")
+    push_json_diagnostics(mut out, r.warnings)
+    out.push_str(",\"errors\":")
+    push_json_diagnostics(mut out, r.errors)
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+pub fn dmarc_analyze_json(record: str) -> str {
+    dmarc_report_to_json(analyze_dmarc(record))
+}
+
+pub fn dkim_report_to_json(r: DkimReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"valid\":")
+    push_json_bool(mut out, r.valid)
+    out.push_str(",\"version_ok\":")
+    push_json_bool(mut out, r.version_ok)
+    out.push_str(",\"key_type\":")
+    push_json_str(mut out, r.key_type)
+    out.push_str(",\"has_p\":")
+    push_json_bool(mut out, r.has_p)
+    out.push_str(",\"key_base64\":")
+    push_json_str(mut out, r.key_base64)
+    out.push_str(",\"key_bytes_len\":")
+    out.push_u64(r.key_bytes_len)
+    out.push_str(",\"revoked\":")
+    push_json_bool(mut out, r.revoked)
+    out.push_str(",\"testing\":")
+    push_json_bool(mut out, r.testing)
+    out.push_str(",\"strict_subdomain\":")
+    push_json_bool(mut out, r.strict_subdomain)
+    out.push_str(",\"hash_algos\":")
+    push_json_str_vec(mut out, r.hash_algos)
+    out.push_str(",\"service_types\":")
+    push_json_str_vec(mut out, r.service_types)
+    out.push_str(",\"notes\":")
+    push_json_str(mut out, r.notes)
+    out.push_str(",\"warnings\":")
+    push_json_diagnostics(mut out, r.warnings)
+    out.push_str(",\"errors\":")
+    push_json_diagnostics(mut out, r.errors)
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+pub fn dkim_analyze_json(record: str) -> str {
+    dkim_report_to_json(analyze_dkim(record))
+}

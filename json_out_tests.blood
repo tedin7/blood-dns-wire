@@ -1,0 +1,35 @@
+namespace dns_wire;
+// Unit tests for JSON escaping and serialization outputs.
+
+test "json serializers properly escape quotes backslashes and control chars" {
+    let spf_json = spf_analyze_json("v=spf1 include:\"bad\\host\n.example.com\" -all")
+    check(spf_json.contains("\\\""), "quotes must be escaped")
+    check(spf_json.contains("\\\\"), "backslashes must be escaped")
+    check(spf_json.contains("\"valid\":"), "has valid field")
+    check(spf_json.contains("\"lookup_count\":"), "has lookup_count field")
+
+    let dmarc_json = dmarc_analyze_json("v=DMARC1; p=reject; rua=mailto:dmarc@example.com")
+    check(dmarc_json.contains("\"grade\":\"A\""), "dmarc grade A")
+    check(dmarc_json.contains("\"strength\":\"strong\""), "dmarc strong")
+
+    let dkim_json = dkim_analyze_json("v=DKIM1; k=ed25519; n=line1\\line2\"q\"; p=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=")
+    check(dkim_json.contains("\"key_type\":\"ed25519\""), "dkim ed25519")
+    check(dkim_json.contains("line1\\\\line2\\\"q\\\""), "dkim notes escaped")
+
+    // Valid DNS query round-trip to JSON
+    let q = build_query(0x1234, "example.com", .MX, true) catch {
+        e => {
+            check(false, e.message())
+            []
+        }
+    }
+    let dns_json = dns_parse_response_json(q.view_of())
+    check(dns_json.contains("\"ok\":true"), "dns json ok true")
+    check(dns_json.contains("\"id\":4660"), "dns id 0x1234")
+    check(dns_json.contains("\"name\":\"example.com\""), "dns qname")
+
+    // Invalid DNS packet returns ok:false JSON
+    let bad: Vec<u8> = [1, 2, 3]
+    let bad_json = dns_parse_response_json(bad.view_of())
+    check(bad_json.contains("\"ok\":false"), "dns invalid ok false")
+}

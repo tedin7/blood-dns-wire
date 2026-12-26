@@ -1,0 +1,1503 @@
+namespace dns_wire;
+// Email authentication and DNS diagnostic engine:
+// - SPF (RFC 7208) parser, linter, and 10-DNS-lookup counter
+// - DMARC (RFC 7489) parser, validator, and policy strength grader
+// - DKIM (RFC 6376) TXT record parser and key linter
+// - Email address, domain name, IPv4/IPv6 CIDR validators
+//
+// Pure library code: zero unsafe, zero capabilities.
+
+pub const MAX_TEXT_RECORD_LEN: u64 = 4096
+pub const MAX_SPF_LOOKUPS: u64 = 10
+pub const MAX_SPF_INCLUDE_DEPTH: u64 = 16
+pub const MAX_DOMAIN_LEN: u64 = 253
+pub const MAX_LOCAL_PART_LEN: u64 = 64
+
+@derive(std.Eq, std.Show)
+pub struct Diagnostic {
+    pub code: str
+    pub message: str
+}
+
+// ============================================================================
+// Domain, Email, IPv4/IPv6 CIDR validators
+// ============================================================================
+
+pub fn is_valid_domain_label(s: str) -> bool {
+    let n = s.len()
+    if (n == 0 || n > 63) {
+        return false
+    }
+    if (s.byte(0) == '-' || s.byte(n - 1) == '-') {
+        return false
+    }
+    for i in 0..n {
+        let b = s.byte(i)
+        if (!std.text.is_ascii_alnum(b) && b != '-') {
+            return false
+        }
+    }
+    true
+}
+
+pub fn is_valid_domain(domain: str) -> bool {
+    if (domain.is_empty()) {
+        return false
+    }
+    let raw_len = domain.len()
+    let end = if (domain.byte(raw_len - 1) == '.') { raw_len - 1 } else { raw_len }
+    if (end == 0 || end > MAX_DOMAIN_LEN) {
+        return false
+    }
+    let start: u64 = 0
+    let i: u64 = 0
+    while (i <= end) {
+        let at_dot = (i == end) || (domain.byte(i) == '.')
+        if (at_dot) {
+            let llen = i - start
+            if (llen == 0 || llen > 63) {
+                return false
+            }
+            if (domain.byte(start) == '-' || domain.byte(i - 1) == '-') {
+                return false
+            }
+            let j = start
+            while (j < i) {
+                let b = domain.byte(j)
+                if (!std.text.is_ascii_alnum(b) && b != '-') {
+                    return false
+                }
+                j += 1
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn normalize_domain(domain: str) -> str {
+    let trimmed = std.text.trim(domain)
+    let len = trimmed.len()
+    let stripped = if (len > 0 && trimmed.byte(len - 1) == '.') {
+        trimmed[0..(len - 1)].clone()
+    } else {
+        trimmed
+    }
+    std.text.ascii_lower_str(stripped)
+}
+
+pub struct EmailAddress {
+    pub local: str
+    pub domain: str
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum EmailError {
+    Empty,
+    MissingAt,
+    MultipleAt,
+    InvalidLocalPart,
+    LocalPartTooLong,
+    InvalidDomain,
+    DomainTooLong,
+}
+
+pub fn EmailError.message(e: EmailError) -> str {
+    match (e) {
+        .Empty => "email address is empty",
+        .MissingAt => "email address is missing '@'",
+        .MultipleAt => "email address contains multiple '@'",
+        .InvalidLocalPart => "invalid email local-part syntax",
+        .LocalPartTooLong => "email local-part exceeds 64 bytes",
+        .InvalidDomain => "invalid email domain syntax",
+        .DomainTooLong => "email domain exceeds 253 bytes",
+    }
+}
+
+fn is_valid_local_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b)
+        || b == '!' || b == '#' || b == '$' || b == '%' || b == '&'
+        || b == '\'' || b == '*' || b == '+' || b == '-' || b == '/'
+        || b == '=' || b == '?' || b == '^' || b == '_' || b == '`'
+        || b == '{' || b == '|' || b == '}' || b == '~' || b == '.'
+}
+
+pub fn validate_email(addr: str) -> EmailAddress fails { EmailError } {
+    if (addr.is_empty()) {
+        fail .Empty
+    }
+    let at_pos: u64 = 0
+    let at_count: u64 = 0
+    for i in 0..addr.len() {
+        let b = addr.byte(i)
+        if (b == '@') {
+            at_pos = i
+            at_count += 1
+        }
+    }
+    if (at_count == 0) {
+        fail .MissingAt
+    }
+    if (at_count > 1) {
+        fail .MultipleAt
+    }
+    let local = addr[0..at_pos].clone()
+    let raw_domain = addr[(at_pos + 1)..addr.len()].clone()
+    if (local.is_empty()) {
+        fail .InvalidLocalPart
+    }
+    if (local.len() > MAX_LOCAL_PART_LEN) {
+        fail .LocalPartTooLong
+    }
+    if (local.byte(0) == '.' || local.byte(local.len() - 1) == '.') {
+        fail .InvalidLocalPart
+    }
+    let prev_dot = false
+    for i in 0..local.len() {
+        let b = local.byte(i)
+        if (!is_valid_local_byte(b)) {
+            fail .InvalidLocalPart
+        }
+        if (b == '.') {
+            if (prev_dot) {
+                fail .InvalidLocalPart
+            }
+            prev_dot = true
+        } else {
+            prev_dot = false
+        }
+    }
+    if (raw_domain.is_empty()) {
+        fail .InvalidDomain
+    }
+    if (raw_domain.byte(raw_domain.len() - 1) == '.') {
+        fail .InvalidDomain
+    }
+    if (raw_domain.len() > MAX_DOMAIN_LEN) {
+        fail .DomainTooLong
+    }
+    if (!is_valid_domain(raw_domain)) {
+        fail .InvalidDomain
+    }
+    // Require at least one dot in email domain (two labels).
+    if (!raw_domain.contains(".")) {
+        fail .InvalidDomain
+    }
+    let domain = std.text.ascii_lower_str(raw_domain)
+    EmailAddress { local: local, domain: domain }
+}
+
+fn parse_u8_strict(s: str) -> Option<u8> {
+    if (s.is_empty() || s.len() > 3) {
+        return .None
+    }
+    if (s.len() > 1 && s.byte(0) == '0') {
+        return .None
+    }
+    let val: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (!std.text.is_ascii_digit(b)) {
+            return .None
+        }
+        val = val * 10 + (b - '0').to_u64()
+    }
+    if (val > 255) {
+        return .None
+    }
+    .Some(val.to_u8())
+}
+
+fn parse_prefix_len(s: str, max_val: u64) -> Option<u64> {
+    if (s.is_empty() || s.len() > 3) {
+        return .None
+    }
+    if (s.len() > 1 && s.byte(0) == '0') {
+        return .None
+    }
+    let val: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (!std.text.is_ascii_digit(b)) {
+            return .None
+        }
+        val = val * 10 + (b - '0').to_u64()
+    }
+    if (val > max_val) {
+        return .None
+    }
+    .Some(val)
+}
+
+pub fn parse_ipv4(s: str) -> Option<[u8; 4]> {
+    let parts = s.split(".")
+    if (parts.len() != 4) {
+        return .None
+    }
+    let out: [u8; 4] = [0; 4]
+    for i in 0..4 {
+        let .Some(v) = parse_u8_strict(parts[i]) else {
+            return .None
+        }
+        out[i] = v
+    }
+    .Some(out)
+}
+
+pub fn validate_ipv4_cidr(s: str) -> bool {
+    if (s.is_empty()) {
+        return false
+    }
+    let pair = std.text.split_once(s, "/") catch {
+        NotFound => {
+            return parse_ipv4(s).is_some()
+        }
+    }
+    if (pair.after.contains("/")) {
+        return false
+    }
+    if (parse_ipv4(pair.before).is_none()) {
+        return false
+    }
+    parse_prefix_len(pair.after, 32).is_some()
+}
+
+fn parse_hex_group(s: str) -> Option<u16> {
+    if (s.is_empty() || s.len() > 4) {
+        return .None
+    }
+    let val: u32 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let d: u32 = if (b >= '0' && b <= '9') {
+            (b - '0').to_u32()
+        } else if (b >= 'a' && b <= 'f') {
+            (b - 'a' + 10).to_u32()
+        } else if (b >= 'A' && b <= 'F') {
+            (b - 'A' + 10).to_u32()
+        } else {
+            return .None
+        }
+        val = (val << 4) | d
+    }
+    .Some(val.to_u16())
+}
+
+fn parse_ipv6_groups(part: str, mut out: Vec<u16>, allow_ipv4_tail: bool) -> bool {
+    if (part.is_empty()) {
+        return true
+    }
+    let tokens = part.split(":")
+    for i in 0..tokens.len() {
+        let tok = tokens[i]
+        if (tok.is_empty()) {
+            return false
+        }
+        if (tok.contains(".")) {
+            if (!allow_ipv4_tail || i + 1 != tokens.len()) {
+                return false
+            }
+            let .Some(v4) = parse_ipv4(tok) else {
+                return false
+            }
+            out.push((v4[0].to_u16() << 8) | v4[1].to_u16())
+            out.push((v4[2].to_u16() << 8) | v4[3].to_u16())
+        } else {
+            let .Some(g) = parse_hex_group(tok) else {
+                return false
+            }
+            out.push(g)
+        }
+    }
+    true
+}
+
+pub fn parse_ipv6(s: str) -> Option<[u8; 16]> {
+    if (s.is_empty() || s.len() > 45) {
+        return .None
+    }
+    let groups: [u16; 8] = [0; 8]
+    if (s.contains("::")) {
+        let pair = std.text.split_once(s, "::") catch {
+            NotFound => return .None
+        }
+        if (pair.after.contains("::")) {
+            return .None
+        }
+        // Reject ":::" (leading or trailing single colon adjacent to "::").
+        if (!pair.before.is_empty() && pair.before.byte(pair.before.len() - 1) == ':') {
+            return .None
+        }
+        if (!pair.after.is_empty() && pair.after.byte(0) == ':') {
+            return .None
+        }
+        let left: Vec<u16> = []
+        let right: Vec<u16> = []
+        if (!parse_ipv6_groups(pair.before, mut left, false)) {
+            return .None
+        }
+        if (!parse_ipv6_groups(pair.after, mut right, true)) {
+            return .None
+        }
+        // With "::" at least one group must be compressed.
+        if (left.len() + right.len() >= 8) {
+            return .None
+        }
+        for i in 0..left.len() {
+            groups[i] = left[i]
+        }
+        let rstart = 8 - right.len()
+        for i in 0..right.len() {
+            groups[rstart + i] = right[i]
+        }
+    } else {
+        let all: Vec<u16> = []
+        if (!parse_ipv6_groups(s, mut all, true)) {
+            return .None
+        }
+        if (all.len() != 8) {
+            return .None
+        }
+        for i in 0..8 {
+            groups[i] = all[i]
+        }
+    }
+    let out: [u8; 16] = [0; 16]
+    for i in 0..8 {
+        out[i * 2] = (groups[i] >> 8).to_u8()
+        out[i * 2 + 1] = (groups[i] & 0xFF).to_u8()
+    }
+    .Some(out)
+}
+
+pub fn validate_ipv6_cidr(s: str) -> bool {
+    if (s.is_empty()) {
+        return false
+    }
+    let pair = std.text.split_once(s, "/") catch {
+        NotFound => {
+            return parse_ipv6(s).is_some()
+        }
+    }
+    if (pair.after.contains("/")) {
+        return false
+    }
+    if (parse_ipv6(pair.before).is_none()) {
+        return false
+    }
+    parse_prefix_len(pair.after, 128).is_some()
+}
+
+// ============================================================================
+// SPF (RFC 7208) Parser & Analyzer
+// ============================================================================
+
+@derive(std.Eq, std.Show, Copy)
+pub enum SpfQualifier {
+    Pass,
+    Fail,
+    SoftFail,
+    Neutral,
+}
+
+pub fn SpfQualifier.symbol(q: SpfQualifier) -> str {
+    match (q) {
+        .Pass => "+",
+        .Fail => "-",
+        .SoftFail => "~",
+        .Neutral => "?",
+    }
+}
+
+pub fn SpfQualifier.name(q: SpfQualifier) -> str {
+    match (q) {
+        .Pass => "pass",
+        .Fail => "fail",
+        .SoftFail => "softfail",
+        .Neutral => "neutral",
+    }
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum SpfMechanismKind {
+    All,
+    Include,
+    A,
+    Mx,
+    Ptr,
+    Ip4,
+    Ip6,
+    Exists,
+    Unknown,
+}
+
+pub fn SpfMechanismKind.name(k: SpfMechanismKind) -> str {
+    match (k) {
+        .All => "all",
+        .Include => "include",
+        .A => "a",
+        .Mx => "mx",
+        .Ptr => "ptr",
+        .Ip4 => "ip4",
+        .Ip6 => "ip6",
+        .Exists => "exists",
+        .Unknown => "unknown",
+    }
+}
+
+pub struct SpfMechanism {
+    pub qualifier: SpfQualifier
+    pub kind: SpfMechanismKind
+    pub value: str
+    pub raw: str
+    pub counts_lookup: bool
+}
+
+pub struct SpfModifier {
+    pub name: str
+    pub value: str
+}
+
+pub struct SpfReport {
+    pub valid: bool
+    pub version_ok: bool
+    pub record_len: u64
+    pub lookup_count: u64
+    pub lookup_limit_exceeded: bool
+    pub void_lookup_risk: bool
+    pub has_all: bool
+    pub all_qualifier: Option<SpfQualifier>
+    pub has_redirect: bool
+    pub redirect_domain: str
+    pub has_exp: bool
+    pub has_ptr: bool
+    pub mechanisms: Vec<SpfMechanism>
+    pub modifiers: Vec<SpfModifier>
+    pub warnings: Vec<Diagnostic>
+    pub errors: Vec<Diagnostic>
+}
+
+fn find_char_index(s: str, ch: u8) -> Option<u64> {
+    for i in 0..s.len() {
+        if (s.byte(i) == ch) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn is_valid_modifier_name(name: str) -> bool {
+    if (name.is_empty() || !std.text.is_ascii_alpha(name.byte(0))) {
+        return false
+    }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        if (!std.text.is_ascii_alnum(b) && b != '_' && b != '.' && b != '-') {
+            return false
+        }
+    }
+    true
+}
+
+fn validate_dual_cidr_suffix(raw: str) -> bool {
+    let pair = std.text.split_once(raw, "//") catch {
+        NotFound => {
+            // Single /cidr
+            let sp = std.text.split_once(raw, "/") catch {
+                NotFound => return true
+            }
+            return parse_prefix_len(sp.after, 128).is_some()
+        }
+    }
+    let ip6_ok = parse_prefix_len(pair.after, 128).is_some()
+    if (!ip6_ok) {
+        return false
+    }
+    let sp = std.text.split_once(pair.before, "/") catch {
+        NotFound => return true
+    }
+    parse_prefix_len(sp.after, 32).is_some()
+}
+
+pub fn analyze_spf(record: str) -> SpfReport {
+    let trimmed = std.text.trim(record)
+    let mechanisms: Vec<SpfMechanism> = []
+    let modifiers: Vec<SpfModifier> = []
+    let warnings: Vec<Diagnostic> = []
+    let errors: Vec<Diagnostic> = []
+
+    if (trimmed.len() > MAX_TEXT_RECORD_LEN) {
+        errors.push(Diagnostic { code: "RECORD_TOO_LONG", message: "SPF record exceeds maximum analyzed length (4096 bytes)" })
+        return SpfReport {
+            valid: false,
+            version_ok: false,
+            record_len: trimmed.len(),
+            lookup_count: 0,
+            lookup_limit_exceeded: false,
+            void_lookup_risk: false,
+            has_all: false,
+            all_qualifier: .None,
+            has_redirect: false,
+            redirect_domain: "",
+            has_exp: false,
+            has_ptr: false,
+            mechanisms: move mechanisms,
+            modifiers: move modifiers,
+            warnings: move warnings,
+            errors: move errors,
+        }
+    }
+
+    if (trimmed.len() > 255) {
+        warnings.push(Diagnostic { code: "SPF_OVER_255", message: "SPF record exceeds 255 bytes (requires multiple DNS TXT strings)" })
+    }
+
+    let tokens = std.text.split_whitespace(trimmed)
+    if (tokens.is_empty() || !std.text.eq_ignore_ascii_case(tokens[0], "v=spf1")) {
+        errors.push(Diagnostic { code: "MISSING_VERSION", message: "SPF record must start with 'v=spf1'" })
+        return SpfReport {
+            valid: false,
+            version_ok: false,
+            record_len: trimmed.len(),
+            lookup_count: 0,
+            lookup_limit_exceeded: false,
+            void_lookup_risk: false,
+            has_all: false,
+            all_qualifier: .None,
+            has_redirect: false,
+            redirect_domain: "",
+            has_exp: false,
+            has_ptr: false,
+            mechanisms: move mechanisms,
+            modifiers: move modifiers,
+            warnings: move warnings,
+            errors: move errors,
+        }
+    }
+
+    let lookup_count: u64 = 0
+    let has_all = false
+    let all_qualifier: Option<SpfQualifier> = .None
+    let has_redirect = false
+    let redirect_domain = ""
+    let has_exp = false
+    let has_ptr = false
+
+    for ti in 1..tokens.len() {
+        let tok = tokens[ti]
+        let colon_pos = find_char_index(tok, ':')
+        let eq_pos = find_char_index(tok, '=')
+
+        // Modifier: has '=' before any ':' (RFC 7208 §4.6.1).
+        let is_mod = match ((eq_pos, colon_pos)) {
+            (.Some(ep), .None) => ep > 0,
+            (.Some(ep), .Some(cp)) => ep > 0 && ep < cp,
+            _ => false,
+        }
+        if (is_mod) {
+            let pair = std.text.split_once(tok, "=") catch {
+                NotFound => continue
+            }
+            let mname = std.text.ascii_lower_str(pair.before)
+            let mval = pair.after
+            if (!is_valid_modifier_name(mname)) {
+                errors.push(Diagnostic { code: "INVALID_MODIFIER", message: "invalid SPF modifier name: ${mname}" })
+                continue
+            }
+            if (mname == "redirect") {
+                if (has_redirect) {
+                    errors.push(Diagnostic { code: "DUPLICATE_REDIRECT", message: "duplicate 'redirect' modifier" })
+                } else {
+                    has_redirect = true
+                    redirect_domain = mval.clone()
+                }
+                if (mval.is_empty()) {
+                    errors.push(Diagnostic { code: "INVALID_REDIRECT", message: "'redirect' modifier requires a domain-spec" })
+                }
+                lookup_count += 1
+            } else if (mname == "exp") {
+                if (has_exp) {
+                    errors.push(Diagnostic { code: "DUPLICATE_EXP", message: "duplicate 'exp' modifier" })
+                }
+                has_exp = true
+                if (mval.is_empty()) {
+                    warnings.push(Diagnostic { code: "EMPTY_EXP", message: "'exp' modifier has empty domain-spec" })
+                }
+            } else {
+                warnings.push(Diagnostic { code: "UNKNOWN_MODIFIER", message: "unknown SPF modifier '${mname}'" })
+            }
+            modifiers.push(SpfModifier { name: mname.clone(), value: mval.clone() })
+            continue
+        }
+
+        // Mechanism with optional leading qualifier.
+        let qual: SpfQualifier = .Pass
+        let body = tok.clone()
+        let fb = tok.byte(0)
+        if (fb == '+') {
+            qual = .Pass
+            body = tok[1..tok.len()].clone()
+        } else if (fb == '-') {
+            qual = .Fail
+            body = tok[1..tok.len()].clone()
+        } else if (fb == '~') {
+            qual = .SoftFail
+            body = tok[1..tok.len()].clone()
+        } else if (fb == '?') {
+            qual = .Neutral
+            body = tok[1..tok.len()].clone()
+        }
+
+        if (body.is_empty()) {
+            errors.push(Diagnostic { code: "EMPTY_MECHANISM", message: "empty SPF mechanism '${tok}'" })
+            continue
+        }
+
+        if (has_all) {
+            warnings.push(Diagnostic { code: "MECHANISM_AFTER_ALL", message: "mechanism '${tok}' appears after 'all' and will not be evaluated" })
+        }
+
+        // Extract name (before ':' or '/') and value.
+        let name_end = body.len()
+        let sep_is_colon = false
+        for j in 0..body.len() {
+            let b = body.byte(j)
+            if (b == ':') {
+                name_end = j
+                sep_is_colon = true
+                break
+            }
+            if (b == '/') {
+                name_end = j
+                sep_is_colon = false
+                break
+            }
+        }
+        let mname = std.text.ascii_lower_str(body[0..name_end].clone())
+        let mval = if (name_end < body.len()) {
+            if (sep_is_colon) {
+                body[(name_end + 1)..body.len()].clone()
+            } else {
+                body[name_end..body.len()].clone()
+            }
+        } else {
+            ""
+        }
+
+        let kind: SpfMechanismKind = .Unknown
+        let counts_lookup = false
+
+        if (mname == "all") {
+            kind = .All
+            if (!mval.is_empty()) {
+                errors.push(Diagnostic { code: "INVALID_ALL", message: "'all' mechanism must not take an argument: '${tok}'" })
+            }
+            if (has_all) {
+                warnings.push(Diagnostic { code: "MULTIPLE_ALL", message: "multiple 'all' mechanisms in SPF record" })
+            } else {
+                has_all = true
+                all_qualifier = .Some(qual)
+            }
+            if (qual == .Pass) {
+                warnings.push(Diagnostic { code: "PERMISSIVE_PASS_ALL", message: "'+all' allows any host to send mail for this domain" })
+            } else if (qual == .Neutral) {
+                warnings.push(Diagnostic { code: "PERMISSIVE_NEUTRAL_ALL", message: "'?all' provides no spoofing protection" })
+            }
+        } else if (mname == "include") {
+            kind = .Include
+            counts_lookup = true
+            lookup_count += 1
+            if (mval.is_empty()) {
+                errors.push(Diagnostic { code: "INVALID_INCLUDE", message: "'include' mechanism requires a domain-spec" })
+            }
+        } else if (mname == "a") {
+            kind = .A
+            counts_lookup = true
+            lookup_count += 1
+            if (!mval.is_empty() && !validate_dual_cidr_suffix(mval)) {
+                errors.push(Diagnostic { code: "INVALID_A_CIDR", message: "invalid CIDR in 'a' mechanism: '${tok}'" })
+            }
+        } else if (mname == "mx") {
+            kind = .Mx
+            counts_lookup = true
+            lookup_count += 1
+            if (!mval.is_empty() && !validate_dual_cidr_suffix(mval)) {
+                errors.push(Diagnostic { code: "INVALID_MX_CIDR", message: "invalid CIDR in 'mx' mechanism: '${tok}'" })
+            }
+        } else if (mname == "ptr") {
+            kind = .Ptr
+            counts_lookup = true
+            lookup_count += 1
+            has_ptr = true
+            warnings.push(Diagnostic { code: "DEPRECATED_PTR", message: "'ptr' mechanism is deprecated by RFC 7208 §5.5 (slow and unreliable)" })
+        } else if (mname == "ip4") {
+            kind = .Ip4
+            if (mval.is_empty() || !validate_ipv4_cidr(mval)) {
+                errors.push(Diagnostic { code: "INVALID_IP4", message: "invalid IPv4/CIDR in '${tok}'" })
+            }
+        } else if (mname == "ip6") {
+            kind = .Ip6
+            if (mval.is_empty() || !validate_ipv6_cidr(mval)) {
+                errors.push(Diagnostic { code: "INVALID_IP6", message: "invalid IPv6/CIDR in '${tok}'" })
+            }
+        } else if (mname == "exists") {
+            kind = .Exists
+            counts_lookup = true
+            lookup_count += 1
+            if (mval.is_empty()) {
+                errors.push(Diagnostic { code: "INVALID_EXISTS", message: "'exists' mechanism requires a domain-spec" })
+            }
+        } else {
+            kind = .Unknown
+            errors.push(Diagnostic { code: "UNKNOWN_MECHANISM", message: "unknown SPF mechanism '${mname}'" })
+        }
+
+        mechanisms.push(SpfMechanism {
+            qualifier: qual,
+            kind: kind,
+            value: mval.clone(),
+            raw: tok.clone(),
+            counts_lookup: counts_lookup,
+        })
+    }
+
+    if (has_all && has_redirect) {
+        warnings.push(Diagnostic { code: "REDIRECT_WITH_ALL", message: "'redirect' modifier is ignored when 'all' mechanism is present" })
+    }
+    if (!has_all && !has_redirect) {
+        warnings.push(Diagnostic { code: "MISSING_ALL", message: "SPF record has neither 'all' mechanism nor 'redirect' modifier" })
+    }
+
+    let lookup_limit_exceeded = lookup_count > MAX_SPF_LOOKUPS
+    if (lookup_limit_exceeded) {
+        errors.push(Diagnostic { code: "TOO_MANY_LOOKUPS", message: "SPF DNS lookup count (${lookup_count}) exceeds RFC 7208 limit of 10" })
+    }
+    let void_lookup_risk = lookup_count > 2
+
+    let valid = errors.is_empty()
+    SpfReport {
+        valid: valid,
+        version_ok: true,
+        record_len: trimmed.len(),
+        lookup_count: lookup_count,
+        lookup_limit_exceeded: lookup_limit_exceeded,
+        void_lookup_risk: void_lookup_risk,
+        has_all: has_all,
+        all_qualifier: all_qualifier,
+        has_redirect: has_redirect,
+        redirect_domain: redirect_domain,
+        has_exp: has_exp,
+        has_ptr: has_ptr,
+        mechanisms: move mechanisms,
+        modifiers: move modifiers,
+        warnings: move warnings,
+        errors: move errors,
+    }
+}
+
+fn contains_str_vec(xs: Vec<str>, target: str) -> bool {
+    for i in 0..xs.len() {
+        if (xs[i] == target) {
+            return true
+        }
+    }
+    false
+}
+
+fn resolve_spf_lookups(
+    record: str,
+    includes: std.SecureMap<str, str>,
+    depth: u64,
+    max_depth: u64,
+    mut stack: Vec<str>,
+    mut warnings: Vec<Diagnostic>,
+    mut errors: Vec<Diagnostic>,
+) -> u64 {
+    let sub = analyze_spf(record)
+    let total = sub.lookup_count
+    if (depth >= max_depth) {
+        // Still check if any include/redirect would need recursing.
+        let needs_more = sub.has_redirect
+        for i in 0..sub.mechanisms.len() {
+            if (sub.mechanisms[i].kind == .Include) {
+                needs_more = true
+            }
+        }
+        if (needs_more) {
+            errors.push(Diagnostic { code: "MAX_DEPTH_EXCEEDED", message: "SPF include recursion exceeded max depth (${max_depth})" })
+        }
+        return total
+    }
+    for i in 0..sub.mechanisms.len() {
+        let m = sub.mechanisms[i]
+        if (m.kind == .Include && !m.value.is_empty()) {
+            let key = normalize_domain(m.value)
+            if (contains_str_vec(stack, key)) {
+                errors.push(Diagnostic { code: "INCLUDE_CYCLE", message: "SPF include cycle detected on '${key}'" })
+                continue
+            }
+            let found = includes.get_cloned_str(key)
+            match (found) {
+                .Some(inc_rec) => {
+                    stack.push(key)
+                    total += resolve_spf_lookups(inc_rec, includes, depth + 1, max_depth, mut stack, mut warnings, mut errors)
+                    let _ = try { stack.pop()? }
+                },
+                .None => {
+                    warnings.push(Diagnostic { code: "UNRESOLVED_INCLUDE", message: "included SPF record not supplied for '${key}'" })
+                },
+            }
+        }
+    }
+    if (sub.has_redirect && !sub.has_all && !sub.redirect_domain.is_empty()) {
+        let key = normalize_domain(sub.redirect_domain)
+        if (contains_str_vec(stack, key)) {
+            errors.push(Diagnostic { code: "INCLUDE_CYCLE", message: "SPF redirect cycle detected on '${key}'" })
+        } else {
+            let found = includes.get_cloned_str(key)
+            match (found) {
+                .Some(red_rec) => {
+                    stack.push(key)
+                    total += resolve_spf_lookups(red_rec, includes, depth + 1, max_depth, mut stack, mut warnings, mut errors)
+                    let _ = try { stack.pop()? }
+                },
+                .None => {
+                    warnings.push(Diagnostic { code: "UNRESOLVED_REDIRECT", message: "redirect SPF record not supplied for '${key}'" })
+                },
+            }
+        }
+    }
+    total
+}
+
+/// Analyze an SPF record and recursively sum DNS lookups across caller-supplied included records.
+/// `includes` uses `std.SecureMap` (HashDoS-safe for untrusted domain keys).
+pub fn analyze_spf_with_includes(
+    record: str,
+    includes: std.SecureMap<str, str>,
+    max_depth: u64,
+) -> SpfReport {
+    let report = analyze_spf(record)
+    let clamped_depth = if (max_depth > MAX_SPF_INCLUDE_DEPTH) { MAX_SPF_INCLUDE_DEPTH } else { max_depth }
+    let stack: Vec<str> = []
+    let extra_warnings: Vec<Diagnostic> = []
+    let extra_errors: Vec<Diagnostic> = []
+
+    let total_lookups = resolve_spf_lookups(
+        record,
+        includes,
+        0,
+        clamped_depth,
+        mut stack,
+        mut extra_warnings,
+        mut extra_errors,
+    )
+    for i in 0..extra_warnings.len() {
+        let w = extra_warnings[i]
+        report.warnings.push(Diagnostic { code: w.code.clone(), message: w.message.clone() })
+    }
+    for i in 0..extra_errors.len() {
+        let e = extra_errors[i]
+        report.errors.push(Diagnostic { code: e.code.clone(), message: e.message.clone() })
+    }
+    report.lookup_count = total_lookups
+    report.lookup_limit_exceeded = total_lookups > MAX_SPF_LOOKUPS
+    if (report.lookup_limit_exceeded && !contains_error_code(report.errors, "TOO_MANY_LOOKUPS")) {
+        report.errors.push(Diagnostic { code: "TOO_MANY_LOOKUPS", message: "recursive SPF DNS lookup count (${total_lookups}) exceeds RFC 7208 limit of 10" })
+    }
+    report.void_lookup_risk = total_lookups > 2
+    report.valid = report.errors.is_empty()
+    report
+}
+
+fn contains_error_code(xs: Vec<Diagnostic>, code: str) -> bool {
+    for i in 0..xs.len() {
+        if (xs[i].code == code) {
+            return true
+        }
+    }
+    false
+}
+
+// ============================================================================
+// DMARC (RFC 7489) Parser & Policy Strength Grader
+// ============================================================================
+
+@derive(std.Eq, std.Show, Copy)
+pub enum DmarcPolicy {
+    None,
+    Quarantine,
+    Reject,
+    Invalid,
+}
+
+pub fn DmarcPolicy.name(p: DmarcPolicy) -> str {
+    match (p) {
+        .None => "none",
+        .Quarantine => "quarantine",
+        .Reject => "reject",
+        .Invalid => "invalid",
+    }
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum DmarcAlignment {
+    Relaxed,
+    Strict,
+}
+
+pub fn DmarcAlignment.name(a: DmarcAlignment) -> str {
+    match (a) {
+        .Relaxed => "r",
+        .Strict => "s",
+    }
+}
+
+pub struct DmarcReport {
+    pub valid: bool
+    pub version_ok: bool
+    pub p: DmarcPolicy
+    pub has_p: bool
+    pub sp: DmarcPolicy
+    pub has_sp: bool
+    pub pct: u8
+    pub has_pct: bool
+    pub adkim: DmarcAlignment
+    pub has_adkim: bool
+    pub aspf: DmarcAlignment
+    pub has_aspf: bool
+    pub rua: Vec<str>
+    pub ruf: Vec<str>
+    pub fo: str
+    pub rf: str
+    pub ri: u64
+    pub has_ri: bool
+    pub score: u8
+    pub grade: str
+    pub strength: str
+    pub warnings: Vec<Diagnostic>
+    pub errors: Vec<Diagnostic>
+}
+
+fn parse_dmarc_policy(v: str) -> DmarcPolicy {
+    if (std.text.eq_ignore_ascii_case(v, "none")) { return .None }
+    if (std.text.eq_ignore_ascii_case(v, "quarantine")) { return .Quarantine }
+    if (std.text.eq_ignore_ascii_case(v, "reject")) { return .Reject }
+    .Invalid
+}
+
+fn parse_dmarc_uri_list(v: str, tag: str, mut out: Vec<str>, mut errors: Vec<Diagnostic>) {
+    let parts = v.split(",")
+    for i in 0..parts.len() {
+        let entry = std.text.trim(parts[i])
+        if (entry.is_empty()) {
+            errors.push(Diagnostic { code: "INVALID_URI", message: "empty URI entry in '${tag}' tag" })
+            continue
+        }
+        if (entry.len() < 8 || !std.text.eq_ignore_ascii_case(entry[0..7].clone(), "mailto:")) {
+            errors.push(Diagnostic { code: "INVALID_URI", message: "DMARC '${tag}' URI must use 'mailto:' scheme: '${entry}'" })
+            continue
+        }
+        let rest = entry[7..entry.len()].clone()
+        // Optional '!size' suffix per RFC 7489 §7.1.
+        let addr = std.text.split_once(rest, "!") catch {
+            NotFound => std.text.Pair { before: rest, after: "" }
+        }
+        let _ = validate_email(addr.before) catch {
+            e => {
+                errors.push(Diagnostic { code: "INVALID_URI_EMAIL", message: "invalid email in '${tag}' URI '${entry}': ${e.message()}" })
+                EmailAddress { local: "", domain: "" }
+            }
+        }
+        out.push(entry)
+    }
+}
+
+fn parse_decimal_u64(s: str) -> Option<u64> {
+    if (s.is_empty()) {
+        return .None
+    }
+    let val: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (!std.text.is_ascii_digit(b)) {
+            return .None
+        }
+        if (val > 1000000000000) {
+            return .None
+        }
+        val = val * 10 + (b - '0').to_u64()
+    }
+    .Some(val)
+}
+
+pub fn analyze_dmarc(record: str) -> DmarcReport {
+    let trimmed = std.text.trim(record)
+    let rua: Vec<str> = []
+    let ruf: Vec<str> = []
+    let warnings: Vec<Diagnostic> = []
+    let errors: Vec<Diagnostic> = []
+    let seen_tags: Vec<str> = []
+
+    let version_ok = false
+    let p: DmarcPolicy = .Invalid
+    let has_p = false
+    let sp: DmarcPolicy = .Invalid
+    let has_sp = false
+    let pct: u8 = 100
+    let has_pct = false
+    let adkim: DmarcAlignment = .Relaxed
+    let has_adkim = false
+    let aspf: DmarcAlignment = .Relaxed
+    let has_aspf = false
+    let fo = ""
+    let rf = ""
+    let ri: u64 = 86400
+    let has_ri = false
+
+    if (trimmed.len() > MAX_TEXT_RECORD_LEN) {
+        errors.push(Diagnostic { code: "RECORD_TOO_LONG", message: "DMARC record exceeds maximum analyzed length (4096 bytes)" })
+        return DmarcReport {
+            valid: false, version_ok: false, p: .Invalid, has_p: false, sp: .Invalid, has_sp: false,
+            pct: 100, has_pct: false, adkim: .Relaxed, has_adkim: false, aspf: .Relaxed, has_aspf: false,
+            rua: move rua, ruf: move ruf, fo: "", rf: "", ri: 86400, has_ri: false,
+            score: 0, grade: "F", strength: "fail", warnings: move warnings, errors: move errors,
+        }
+    }
+
+    let parts = trimmed.split(";")
+    let first_tag = true
+
+    for i in 0..parts.len() {
+        let seg = std.text.trim(parts[i])
+        if (seg.is_empty()) {
+            continue
+        }
+        let pair = std.text.split_once(seg, "=") catch {
+            NotFound => {
+                errors.push(Diagnostic { code: "MALFORMED_TAG", message: "DMARC tag missing '=': '${seg}'" })
+                first_tag = false
+                continue
+            }
+        }
+        let tag = std.text.ascii_lower_str(std.text.trim(pair.before))
+        let val = std.text.trim(pair.after)
+
+        if (first_tag) {
+            first_tag = false
+            if (tag == "v" && val == "DMARC1") {
+                version_ok = true
+                seen_tags.push(tag)
+                continue
+            } else {
+                errors.push(Diagnostic { code: "MISSING_VERSION", message: "DMARC record must start with 'v=DMARC1'" })
+            }
+        }
+
+        if (contains_str_vec(seen_tags, tag)) {
+            errors.push(Diagnostic { code: "DUPLICATE_TAG", message: "duplicate DMARC tag '${tag}'" })
+            continue
+        }
+        seen_tags.push(tag.clone())
+
+        if (tag == "v") {
+            if (val != "DMARC1") {
+                errors.push(Diagnostic { code: "INVALID_VERSION", message: "invalid DMARC version '${val}' (expected DMARC1)" })
+            } else if (!version_ok) {
+                errors.push(Diagnostic { code: "VERSION_NOT_FIRST", message: "'v=DMARC1' must be the first tag" })
+            }
+        } else if (tag == "p") {
+            has_p = true
+            p = parse_dmarc_policy(val)
+            if (p == .Invalid) {
+                errors.push(Diagnostic { code: "INVALID_POLICY", message: "invalid 'p' policy '${val}' (expected none|quarantine|reject)" })
+            }
+        } else if (tag == "sp") {
+            has_sp = true
+            sp = parse_dmarc_policy(val)
+            if (sp == .Invalid) {
+                errors.push(Diagnostic { code: "INVALID_SP", message: "invalid 'sp' policy '${val}' (expected none|quarantine|reject)" })
+            }
+        } else if (tag == "pct") {
+            has_pct = true
+            match (parse_decimal_u64(val)) {
+                .Some(n) if n <= 100 => {
+                    pct = n.to_u8()
+                    if (pct < 100) {
+                        warnings.push(Diagnostic { code: "PARTIAL_PCT", message: "DMARC policy applies to only ${pct}% of messages" })
+                    }
+                },
+                _ => {
+                    errors.push(Diagnostic { code: "INVALID_PCT", message: "invalid 'pct' value '${val}' (expected 0..100)" })
+                },
+            }
+        } else if (tag == "adkim") {
+            has_adkim = true
+            if (std.text.eq_ignore_ascii_case(val, "r")) {
+                adkim = .Relaxed
+            } else if (std.text.eq_ignore_ascii_case(val, "s")) {
+                adkim = .Strict
+            } else {
+                errors.push(Diagnostic { code: "INVALID_ADKIM", message: "invalid 'adkim' value '${val}' (expected r|s)" })
+            }
+        } else if (tag == "aspf") {
+            has_aspf = true
+            if (std.text.eq_ignore_ascii_case(val, "r")) {
+                aspf = .Relaxed
+            } else if (std.text.eq_ignore_ascii_case(val, "s")) {
+                aspf = .Strict
+            } else {
+                errors.push(Diagnostic { code: "INVALID_ASPF", message: "invalid 'aspf' value '${val}' (expected r|s)" })
+            }
+        } else if (tag == "rua") {
+            parse_dmarc_uri_list(val, "rua", mut rua, mut errors)
+        } else if (tag == "ruf") {
+            parse_dmarc_uri_list(val, "ruf", mut ruf, mut errors)
+        } else if (tag == "fo") {
+            fo = val.clone()
+            let fparts = val.split(":")
+            for j in 0..fparts.len() {
+                let ftok = std.text.ascii_lower_str(std.text.trim(fparts[j]))
+                if (ftok != "0" && ftok != "1" && ftok != "d" && ftok != "s") {
+                    errors.push(Diagnostic { code: "INVALID_FO", message: "invalid 'fo' option '${ftok}' (expected 0|1|d|s)" })
+                }
+            }
+        } else if (tag == "rf") {
+            rf = val.clone()
+            if (val.is_empty()) {
+                errors.push(Diagnostic { code: "INVALID_RF", message: "'rf' tag must not be empty" })
+            } else if (!std.text.eq_ignore_ascii_case(val, "afrf")) {
+                warnings.push(Diagnostic { code: "NONSTANDARD_RF", message: "non-standard 'rf' report format '${val}'" })
+            }
+        } else if (tag == "ri") {
+            has_ri = true
+            match (parse_decimal_u64(val)) {
+                .Some(n) if n >= 1 => {
+                    ri = n
+                },
+                _ => {
+                    errors.push(Diagnostic { code: "INVALID_RI", message: "invalid 'ri' interval '${val}' (expected positive integer seconds)" })
+                },
+            }
+        } else {
+            warnings.push(Diagnostic { code: "UNKNOWN_TAG", message: "unknown DMARC tag '${tag}'" })
+        }
+    }
+
+    if (!version_ok && !contains_error_code(errors, "MISSING_VERSION")) {
+        errors.push(Diagnostic { code: "MISSING_VERSION", message: "DMARC record must start with 'v=DMARC1'" })
+    }
+    if (!has_p) {
+        errors.push(Diagnostic { code: "MISSING_POLICY", message: "DMARC record is missing required 'p' tag" })
+    }
+    if (rua.is_empty()) {
+        warnings.push(Diagnostic { code: "NO_RUA", message: "no 'rua' aggregate report URI configured" })
+    }
+    if (p == .None) {
+        warnings.push(Diagnostic { code: "MONITORING_ONLY", message: "DMARC policy 'p=none' does not reject or quarantine spoofed mail" })
+    }
+    if (has_sp && sp == .None && p != .None) {
+        warnings.push(Diagnostic { code: "WEAK_SUBDOMAIN_POLICY", message: "subdomain policy 'sp=none' leaves subdomains unprotected" })
+    }
+
+    // Policy strength grading (0..=100).
+    let score_i: i64 = 0
+    if (version_ok && has_p && p != .Invalid) {
+        if (p == .Reject) {
+            score_i = 75
+            score_i += if (pct == 100) { 10 } else { (pct.to_i64() - 100) / 4 }
+            if (!has_sp || sp == .Reject) {
+                score_i += 5
+            } else if (sp == .Quarantine) {
+                score_i += 2
+            } else if (sp == .None) {
+                score_i -= 10
+            }
+            if (has_adkim && adkim == .Strict) { score_i += 3 }
+            if (has_aspf && aspf == .Strict) { score_i += 3 }
+            if (!rua.is_empty()) { score_i += 4 }
+        } else if (p == .Quarantine) {
+            score_i = 50
+            score_i += if (pct == 100) { 10 } else { (pct.to_i64() - 100) / 5 }
+            if (has_sp && sp == .Reject) {
+                score_i += 5
+            } else if (has_sp && sp == .Quarantine) {
+                score_i += 3
+            } else if (has_sp && sp == .None) {
+                score_i -= 5
+            }
+            if (has_adkim && adkim == .Strict) { score_i += 3 }
+            if (has_aspf && aspf == .Strict) { score_i += 3 }
+            if (!rua.is_empty()) { score_i += 6 }
+        } else if (p == .None) {
+            score_i = 20
+            if (!rua.is_empty()) { score_i += 15 }
+            if (has_sp && sp == .Reject) { score_i += 5 }
+            if (has_adkim && adkim == .Strict) { score_i += 2 }
+            if (has_aspf && aspf == .Strict) { score_i += 2 }
+        }
+        if (score_i < 1) { score_i = 1 }
+        if (score_i > 100) { score_i = 100 }
+    }
+    let score = score_i.to_u8()
+    let grade = if (score >= 90) {
+        "A"
+    } else if (score >= 75) {
+        "B"
+    } else if (score >= 60) {
+        "C"
+    } else if (score >= 35) {
+        "D"
+    } else if (score >= 1) {
+        "E"
+    } else {
+        "F"
+    }
+    let strength = if (score >= 90) {
+        "strong"
+    } else if (score >= 75) {
+        "good"
+    } else if (score >= 60) {
+        "medium"
+    } else if (score >= 35) {
+        "weak"
+    } else if (score >= 1) {
+        "monitoring"
+    } else {
+        "fail"
+    }
+
+    let valid = errors.is_empty()
+    DmarcReport {
+        valid: valid,
+        version_ok: version_ok,
+        p: p,
+        has_p: has_p,
+        sp: sp,
+        has_sp: has_sp,
+        pct: pct,
+        has_pct: has_pct,
+        adkim: adkim,
+        has_adkim: has_adkim,
+        aspf: aspf,
+        has_aspf: has_aspf,
+        rua: move rua,
+        ruf: move ruf,
+        fo: fo,
+        rf: rf,
+        ri: ri,
+        has_ri: has_ri,
+        score: score,
+        grade: grade,
+        strength: strength,
+        warnings: move warnings,
+        errors: move errors,
+    }
+}
+
+// ============================================================================
+// DKIM (RFC 6376) TXT Record Parser & Linter
+// ============================================================================
+
+pub struct DkimReport {
+    pub valid: bool
+    pub version_ok: bool
+    pub key_type: str
+    pub has_p: bool
+    pub key_base64: str
+    pub key_bytes_len: u64
+    pub revoked: bool
+    pub testing: bool
+    pub strict_subdomain: bool
+    pub hash_algos: Vec<str>
+    pub service_types: Vec<str>
+    pub notes: str
+    pub warnings: Vec<Diagnostic>
+    pub errors: Vec<Diagnostic>
+}
+
+fn strip_ascii_ws(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (!std.text.is_ascii_space(b)) {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+pub fn analyze_dkim(record: str) -> DkimReport {
+    let trimmed = std.text.trim(record)
+    let hash_algos: Vec<str> = []
+    let service_types: Vec<str> = []
+    let warnings: Vec<Diagnostic> = []
+    let errors: Vec<Diagnostic> = []
+    let seen_tags: Vec<str> = []
+
+    let version_ok = true
+    let key_type = "rsa"
+    let has_p = false
+    let key_base64 = ""
+    let key_bytes_len: u64 = 0
+    let revoked = false
+    let testing = false
+    let strict_subdomain = false
+    let notes = ""
+
+    if (trimmed.len() > MAX_TEXT_RECORD_LEN) {
+        errors.push(Diagnostic { code: "RECORD_TOO_LONG", message: "DKIM record exceeds maximum analyzed length (4096 bytes)" })
+        return DkimReport {
+            valid: false, version_ok: false, key_type: "rsa", has_p: false,
+            key_base64: "", key_bytes_len: 0, revoked: false, testing: false,
+            strict_subdomain: false, hash_algos: move hash_algos,
+            service_types: move service_types, notes: "",
+            warnings: move warnings, errors: move errors,
+        }
+    }
+    if (trimmed.is_empty()) {
+        errors.push(Diagnostic { code: "EMPTY_RECORD", message: "DKIM record is empty" })
+        return DkimReport {
+            valid: false, version_ok: false, key_type: "rsa", has_p: false,
+            key_base64: "", key_bytes_len: 0, revoked: false, testing: false,
+            strict_subdomain: false, hash_algos: move hash_algos,
+            service_types: move service_types, notes: "",
+            warnings: move warnings, errors: move errors,
+        }
+    }
+
+    let parts = trimmed.split(";")
+    let first_tag = true
+
+    for i in 0..parts.len() {
+        let seg = std.text.trim(parts[i])
+        if (seg.is_empty()) {
+            continue
+        }
+        let pair = std.text.split_once(seg, "=") catch {
+            NotFound => {
+                errors.push(Diagnostic { code: "MALFORMED_TAG", message: "DKIM tag missing '=': '${seg}'" })
+                first_tag = false
+                continue
+            }
+        }
+        let tag = std.text.ascii_lower_str(std.text.trim(pair.before))
+        let val = std.text.trim(pair.after)
+
+        if (contains_str_vec(seen_tags, tag)) {
+            errors.push(Diagnostic { code: "DUPLICATE_TAG", message: "duplicate DKIM tag '${tag}'" })
+            first_tag = false
+            continue
+        }
+        seen_tags.push(tag.clone())
+
+        if (tag == "v") {
+            if (!first_tag) {
+                warnings.push(Diagnostic { code: "VERSION_NOT_FIRST", message: "'v=DKIM1' should be the first tag in a DKIM record" })
+            }
+            if (val != "DKIM1") {
+                version_ok = false
+                errors.push(Diagnostic { code: "INVALID_VERSION", message: "invalid DKIM version '${val}' (expected DKIM1)" })
+            }
+        } else if (tag == "k") {
+            key_type = std.text.ascii_lower_str(val)
+            if (key_type != "rsa" && key_type != "ed25519") {
+                warnings.push(Diagnostic { code: "UNKNOWN_KEY_TYPE", message: "unknown DKIM key type '${key_type}'" })
+            }
+        } else if (tag == "p") {
+            has_p = true
+            let clean = strip_ascii_ws(val)
+            key_base64 = clean.clone()
+            if (clean.is_empty()) {
+                revoked = true
+                warnings.push(Diagnostic { code: "KEY_REVOKED", message: "empty 'p=' tag indicates a revoked DKIM key" })
+            } else {
+                let decoded = std.enc.base64_decode_vec_with(
+                    std.bytes.of_str(clean).view_of(),
+                    .Standard,
+                    .Lenient,
+                ) catch {
+                    std.Malformed { .. } => {
+                        errors.push(Diagnostic { code: "INVALID_KEY_BASE64", message: "DKIM 'p' tag is not valid base64" })
+                        []
+                    }
+                }
+                key_bytes_len = decoded.len()
+            }
+        } else if (tag == "t") {
+            let flags = val.split(":")
+            for j in 0..flags.len() {
+                let f = std.text.ascii_lower_str(std.text.trim(flags[j]))
+                if (f.is_empty()) {
+                    continue
+                }
+                if (f == "y") {
+                    testing = true
+                    warnings.push(Diagnostic { code: "TESTING_MODE", message: "DKIM key is in testing mode ('t=y')" })
+                } else if (f == "s") {
+                    strict_subdomain = true
+                } else {
+                    warnings.push(Diagnostic { code: "UNKNOWN_FLAG", message: "unknown DKIM flag '${f}' in 't' tag" })
+                }
+            }
+        } else if (tag == "h") {
+            let algos = val.split(":")
+            for j in 0..algos.len() {
+                let a = std.text.ascii_lower_str(std.text.trim(algos[j]))
+                if (a.is_empty()) {
+                    continue
+                }
+                if (a == "sha1") {
+                    warnings.push(Diagnostic { code: "WEAK_HASH_SHA1", message: "DKIM hash algorithm 'sha1' is deprecated and weak" })
+                }
+                hash_algos.push(a)
+            }
+        } else if (tag == "s") {
+            let svcs = val.split(":")
+            for j in 0..svcs.len() {
+                let s = std.text.ascii_lower_str(std.text.trim(svcs[j]))
+                if (!s.is_empty()) {
+                    service_types.push(s)
+                }
+            }
+        } else if (tag == "n") {
+            notes = val.clone()
+        } else {
+            warnings.push(Diagnostic { code: "UNKNOWN_TAG", message: "unknown DKIM tag '${tag}'" })
+        }
+        first_tag = false
+    }
+
+    if (!has_p) {
+        errors.push(Diagnostic { code: "MISSING_PUBLIC_KEY", message: "DKIM record is missing required 'p' tag" })
+    } else if (!revoked && key_bytes_len > 0) {
+        if (key_type == "rsa") {
+            if (key_bytes_len < 162) {
+                warnings.push(Diagnostic { code: "KEY_TOO_SHORT", message: "RSA DKIM public key appears shorter than 1024 bits (${key_bytes_len} DER bytes)" })
+            } else if (key_bytes_len < 270) {
+                warnings.push(Diagnostic { code: "KEY_WEAK_UNDER_2048", message: "RSA DKIM public key appears smaller than 2048 bits (${key_bytes_len} DER bytes)" })
+            }
+        } else if (key_type == "ed25519" && key_bytes_len != 32) {
+            warnings.push(Diagnostic { code: "UNEXPECTED_ED25519_LEN", message: "ed25519 DKIM public key should be 32 raw bytes (got ${key_bytes_len})" })
+        }
+    }
+
+    let valid = errors.is_empty()
+    DkimReport {
+        valid: valid,
+        version_ok: version_ok,
+        key_type: key_type,
+        has_p: has_p,
+        key_base64: key_base64,
+        key_bytes_len: key_bytes_len,
+        revoked: revoked,
+        testing: testing,
+        strict_subdomain: strict_subdomain,
+        hash_algos: move hash_algos,
+        service_types: move service_types,
+        notes: notes,
+        warnings: move warnings,
+        errors: move errors,
+    }
+}

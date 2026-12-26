@@ -1,0 +1,373 @@
+namespace dns_wire;
+// Unit and integration tests for RFC 1035 DNS wire codec and RFC 8484 DoH builder.
+
+fn check(ok: bool, msg: str) {
+    if (!ok) {
+        dbg(msg.clone())
+        assert(false)
+    }
+}
+
+fn assert_eq<T: std.Eq>(got: T, want: T, msg: str) {
+    if (got != want) {
+        dbg(msg.clone())
+        assert(false)
+    }
+}
+
+fn make_header(qr: bool, rcode: RCode, ancount: u16) -> DnsHeader {
+    DnsHeader {
+        id: 0x1234,
+        qr: qr,
+        opcode: .Query,
+        aa: true,
+        tc: false,
+        rd: true,
+        ra: true,
+        z: false,
+        ad: true,
+        cd: false,
+        rcode: rcode,
+        qdcount: 1,
+        ancount: ancount,
+        nscount: 0,
+        arcount: 0,
+    }
+}
+
+fn roundtrip_record(move rec: DnsRecord) -> DnsRecord {
+    let qname = rec.name.clone()
+    let qtype = rec.rrtype
+    let msg = DnsMessage {
+        header: make_header(true, .NoError, 1),
+        questions: [DnsQuestion { name: qname, qtype: qtype, qclass: DNS_CLASS_IN }],
+        answers: [move rec],
+        authorities: [],
+        additionals: [],
+    }
+    let wire = encode_message(msg) catch {
+        e => {
+            check(false, "encode_message failed: ${e.message()}")
+            []
+        }
+    }
+    let decoded = decode_message(wire.view_of()) catch {
+        e => {
+            check(false, "decode_message failed: ${e.message()}")
+            DnsMessage {
+                header: make_header(false, .ServFail, 0),
+                questions: [],
+                answers: [],
+                authorities: [],
+                additionals: [],
+            }
+        }
+    }
+    assert_eq(decoded.answers.len(), 1, "expected 1 answer")
+    decoded.answers.pop() catch {
+        NotFound => {
+            check(false, "missing answer")
+            DnsRecord { name: "", rrtype: .A, rclass: DNS_CLASS_IN, ttl: 0, rdata: .A([0, 0, 0, 0]) }
+        }
+    }
+}
+
+test "dns header encode decode preserves all flags and counts" {
+    let h = DnsHeader {
+        id: 0xABCD,
+        qr: true,
+        opcode: .Notify,
+        aa: true,
+        tc: true,
+        rd: false,
+        ra: true,
+        z: true,
+        ad: false,
+        cd: true,
+        rcode: .NxDomain,
+        qdcount: 2,
+        ancount: 3,
+        nscount: 4,
+        arcount: 5,
+    }
+    let buf = std.bytes.Bytes.new()
+    encode_header(h, mut buf)
+    assert_eq(buf.len(), 12, "header must be 12 bytes")
+    let dec = decode_header(buf.view_of()) catch {
+        e => {
+            check(false, e.message())
+            h
+        }
+    }
+    assert_eq(dec.id, 0xABCD, "id")
+    assert_eq(dec.qr, true, "qr")
+    assert_eq(dec.opcode, .Notify, "opcode")
+    assert_eq(dec.aa, true, "aa")
+    assert_eq(dec.tc, true, "tc")
+    assert_eq(dec.rd, false, "rd")
+    assert_eq(dec.ra, true, "ra")
+    assert_eq(dec.z, true, "z")
+    assert_eq(dec.ad, false, "ad")
+    assert_eq(dec.cd, true, "cd")
+    assert_eq(dec.rcode, .NxDomain, "rcode")
+    assert_eq(dec.qdcount, 2, "qdcount")
+    assert_eq(dec.ancount, 3, "ancount")
+    assert_eq(dec.nscount, 4, "nscount")
+    assert_eq(dec.arcount, 5, "arcount")
+}
+
+test "dns roundtrip A and AAAA records" {
+    let r_a = roundtrip_record(move DnsRecord {
+        name: "example.com",
+        rrtype: .A,
+        rclass: DNS_CLASS_IN,
+        ttl: 300,
+        rdata: .A([192, 0, 2, 34]),
+    })
+    assert_eq(r_a.name, "example.com", "A name")
+    assert_eq(r_a.ttl, 300, "A ttl")
+    match (r_a.rdata) {
+        .A(ip) => {
+            assert_eq(format_ipv4(ip[0], ip[1], ip[2], ip[3]), "192.0.2.34", "A addr")
+        },
+        _ => check(false, "expected A rdata"),
+    }
+
+    let r_aaaa = roundtrip_record(move DnsRecord {
+        name: "ipv6.example.com",
+        rrtype: .AAAA,
+        rclass: DNS_CLASS_IN,
+        ttl: 600,
+        rdata: .AAAA([0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+    })
+    match (r_aaaa.rdata) {
+        .AAAA(ip) => {
+            assert_eq(format_ipv6(ip), "2001:db8::1", "AAAA formatted")
+        },
+        _ => check(false, "expected AAAA rdata"),
+    }
+}
+
+test "dns roundtrip NS CNAME PTR MX SOA SRV CAA TXT and unknown" {
+    // NS
+    match (roundtrip_record(move DnsRecord {
+        name: "example.com", rrtype: .NS, rclass: DNS_CLASS_IN, ttl: 3600,
+        rdata: .NS("ns1.example.com"),
+    }).rdata) {
+        .NS(v) => assert_eq(v, "ns1.example.com", "NS"),
+        _ => check(false, "expected NS"),
+    }
+    // CNAME
+    match (roundtrip_record(move DnsRecord {
+        name: "www.example.com", rrtype: .CNAME, rclass: DNS_CLASS_IN, ttl: 120,
+        rdata: .CNAME("example.com"),
+    }).rdata) {
+        .CNAME(v) => assert_eq(v, "example.com", "CNAME"),
+        _ => check(false, "expected CNAME"),
+    }
+    // PTR
+    let ptr_name = "34"
+    ptr_name.push(".2.0.192.in-addr.arpa")
+    match (roundtrip_record(move DnsRecord {
+        name: ptr_name, rrtype: .PTR, rclass: DNS_CLASS_IN, ttl: 1800,
+        rdata: .PTR("host.example.com"),
+    }).rdata) {
+        .PTR(v) => assert_eq(v, "host.example.com", "PTR"),
+        _ => check(false, "expected PTR"),
+    }
+    // MX
+    match (roundtrip_record(move DnsRecord {
+        name: "example.com", rrtype: .MX, rclass: DNS_CLASS_IN, ttl: 300,
+        rdata: .MX { preference: 10, exchange: "mail.example.com" },
+    }).rdata) {
+        .MX { preference, exchange } => {
+            assert_eq(preference, 10, "MX pref")
+            assert_eq(exchange, "mail.example.com", "MX exchange")
+        },
+        _ => check(false, "expected MX"),
+    }
+    // SOA
+    match (roundtrip_record(move DnsRecord {
+        name: "example.com", rrtype: .SOA, rclass: DNS_CLASS_IN, ttl: 3600,
+        rdata: .SOA {
+            mname: "ns1.example.com",
+            rname: "hostmaster.example.com",
+            serial: 2026122601,
+            refresh: 7200,
+            retry: 900,
+            expire: 1209600,
+            minimum: 300,
+        },
+    }).rdata) {
+        .SOA { mname, rname, serial, refresh, retry, expire, minimum } => {
+            assert_eq(mname, "ns1.example.com", "SOA mname")
+            assert_eq(rname, "hostmaster.example.com", "SOA rname")
+            assert_eq(serial, 2026122601, "SOA serial")
+            assert_eq(refresh, 7200, "SOA refresh")
+            assert_eq(retry, 900, "SOA retry")
+            assert_eq(expire, 1209600, "SOA expire")
+            assert_eq(minimum, 300, "SOA minimum")
+        },
+        _ => check(false, "expected SOA"),
+    }
+    // TXT multi-chunk
+    match (roundtrip_record(move DnsRecord {
+        name: "example.com", rrtype: .TXT, rclass: DNS_CLASS_IN, ttl: 300,
+        rdata: .TXT(["v=spf1 ", "include:_spf.example.com ", "-all"]),
+    }).rdata) {
+        .TXT(chunks) => {
+            assert_eq(chunks.len(), 3, "TXT chunks len")
+            assert_eq(chunks[0], "v=spf1 ", "TXT chunk 0")
+            assert_eq(chunks[1], "include:_spf.example.com ", "TXT chunk 1")
+            assert_eq(chunks[2], "-all", "TXT chunk 2")
+        },
+        _ => check(false, "expected TXT"),
+    }
+    // SRV
+    match (roundtrip_record(move DnsRecord {
+        name: "_imaps._tcp.example.com", rrtype: .SRV, rclass: DNS_CLASS_IN, ttl: 600,
+        rdata: .SRV { priority: 10, weight: 20, port: 993, target: "imap.example.com" },
+    }).rdata) {
+        .SRV { priority, weight, port, target } => {
+            assert_eq(priority, 10, "SRV priority")
+            assert_eq(weight, 20, "SRV weight")
+            assert_eq(port, 993, "SRV port")
+            assert_eq(target, "imap.example.com", "SRV target")
+        },
+        _ => check(false, "expected SRV"),
+    }
+    // CAA
+    let caa_val = std.bytes.of_str("letsencrypt.org")
+    match (roundtrip_record(move DnsRecord {
+        name: "example.com", rrtype: .CAA, rclass: DNS_CLASS_IN, ttl: 300,
+        rdata: .CAA { flags: 0, tag: "issue", value: move caa_val },
+    }).rdata) {
+        .CAA { flags, tag, value } => {
+            assert_eq(flags, 0, "CAA flags")
+            assert_eq(tag, "issue", "CAA tag")
+            let s = std.text.from_utf8_slice(value.view_of()) catch {
+                std.Malformed { .. } => {
+                    check(false, "CAA value should be valid UTF-8")
+                    "<invalid-utf8>"
+                }
+            }
+            assert_eq(s, "letsencrypt.org", "CAA value")
+        },
+        _ => check(false, "expected CAA"),
+    }
+    // Unknown RR type (e.g. 99)
+    let raw: Vec<u8> = [0xDE, 0xAD, 0xBE, 0xEF]
+    match (roundtrip_record(move DnsRecord {
+        name: "example.com", rrtype: .Unknown(99), rclass: DNS_CLASS_IN, ttl: 60,
+        rdata: .Raw { rrtype: 99, data: move raw },
+    }).rdata) {
+        .Raw { rrtype, data } => {
+            assert_eq(rrtype, 99, "Raw rrtype")
+            assert_eq(data.len(), 4, "Raw len")
+            assert_eq(data[0], 0xDE, "Raw b0")
+            assert_eq(data[3], 0xEF, "Raw b3")
+        },
+        _ => check(false, "expected Raw"),
+    }
+}
+
+test "dns compression pointers nested and loop rejection" {
+    // Valid nested pointer:
+    // Header (12 bytes: 0..12)
+    // Offset 12: "\x03com\x00" (5 bytes: 12..17)
+    // Offset 17: "\x07example\xC0\x0C" (10 bytes: 17..27) -> "example.com"
+    // Offset 27: "\x03www\xC0\x11" (6 bytes: 27..33) -> "www.example.com"
+    let pkt: Vec<u8> = [
+        0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        3, 'c', 'o', 'm', 0,
+        7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0xC0, 12,
+        3, 'w', 'w', 'w', 0xC0, 17,
+    ]
+    let d1 = decode_name(pkt.view_of(), 27) catch {
+        e => {
+            check(false, e.message())
+            DecodedName { name: "", next_offset: 0 }
+        }
+    }
+    assert_eq(d1.name, "www.example.com", "nested pointer decoded")
+    assert_eq(d1.next_offset, 33, "next_offset after first pointer")
+
+    // Self-loop at offset 12 -> points to 12
+    let self_loop: Vec<u8> = [
+        0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0xC0, 12,
+    ]
+    let sl = try { decode_name(self_loop.view_of(), 12)? }
+    check(sl.is_err(), "self-loop must fail")
+
+    // Forward-loop at offset 12 -> points to 14
+    let fwd_loop: Vec<u8> = [
+        0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0xC0, 14,
+        0xC0, 12,
+    ]
+    let fl = try { decode_name(fwd_loop.view_of(), 12)? }
+    check(fl.is_err(), "forward pointer must fail")
+
+    // Out-of-bounds pointer
+    let oob: Vec<u8> = [
+        0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0xC0, 200,
+    ]
+    let ob = try { decode_name(oob.view_of(), 12)? }
+    check(ob.is_err(), "out-of-bounds pointer must fail")
+
+    // Max-jump chain (>16 valid backward pointers)
+    let chain = std.bytes.Bytes.new()
+    for _ in 0..12 { chain.push_byte(0) }
+    // Offset 12: "\x01a\x00"
+    chain.push_byte(1)
+    chain.push_byte('a')
+    chain.push_byte(0)
+    let prev_off: u64 = 12
+    for _ in 0..18 {
+        let cur_off = chain.len()
+        chain.push_byte(0xC0)
+        chain.push_byte(prev_off.to_u8())
+        prev_off = cur_off
+    }
+    let mj = try { decode_name(chain.view_of(), prev_off)? }
+    check(mj.is_err(), "pointer chain > 16 jumps must fail")
+}
+
+test "dns rejects truncated packets and invalid labels" {
+    let short: Vec<u8> = [0, 1, 2, 3, 4]
+    check((try { decode_message(short.view_of())? }).is_err(), "short header must fail")
+
+    let bad_buf = std.bytes.Bytes.new()
+    check((try { encode_name("a..b.com", mut bad_buf)? }).is_err(), "double dot must fail")
+
+    let long_label = "a"
+    for _ in 0..63 { long_label.push("a") }
+    check((try { encode_name("${long_label}.com", mut bad_buf)? }).is_err(), "64-byte label must fail")
+
+    // Truncated A record packet
+    let q = build_query(0x42, "example.com", .A, true) catch {
+        e => {
+            check(false, e.message())
+            []
+        }
+    }
+    let trunc = q.slice(0, q.len() - 2)
+    check((try { decode_message(trunc.view_of())? }).is_err(), "truncated question must fail")
+}
+
+test "doh rfc 8484 query builder matches standard base64url vector" {
+    // RFC 8484 §4.1 example: A query for www.example.com with ID=0, RD=1
+    // Expected dns param: "AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB"
+    let doh = build_doh_query("https://dns.google/dns-query", "www.example.com", .A) catch {
+        e => {
+            check(false, e.message())
+            DohQuery { wire: [], dns_param: "", get_url: "", content_type: "", accept: "" }
+        }
+    }
+    assert_eq(doh.dns_param, "AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB", "RFC 8484 base64url vector")
+    assert_eq(doh.get_url, "https://dns.google/dns-query?dns=AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB", "GET URL")
+    assert_eq(doh.content_type, "application/dns-message", "Content-Type")
+    assert_eq(doh.accept, "application/dns-message", "Accept")
+}

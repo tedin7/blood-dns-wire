@@ -1,0 +1,4 @@
+// Pure-Blood RFC 1035 DNS wire codec, RFC 8484 DoH query builder,
+// and SPF (RFC 7208) / DMARC (RFC 7489) / DKIM (RFC 6376) / email diagnostics.
+//
+// Zero unsafe code, zero capabilities (caps: []).

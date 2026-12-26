@@ -1,0 +1,182 @@
+namespace dns_wire;
+// Unit tests for SPF, DMARC, DKIM, IPv4/IPv6 CIDR, and email syntax diagnostics.
+
+fn has_code(diags: Vec<Diagnostic>, code: str) -> bool {
+    for i in 0..diags.len() {
+        if (diags[i].code == code) {
+            return true
+        }
+    }
+    false
+}
+
+test "email validator valid and invalid edge cases" {
+    let e1 = validate_email("User.Name+tag@Example.COM") catch {
+        e => {
+            check(false, e.message())
+            EmailAddress { local: "", domain: "" }
+        }
+    }
+    assert_eq(e1.local, "User.Name+tag", "local preserved")
+    assert_eq(e1.domain, "example.com", "domain lowercased")
+
+    check((try { validate_email("")? }).is_err(), "empty")
+    check((try { validate_email("noatsign.example.com")? }).is_err(), "missing @")
+    check((try { validate_email("a@b@example.com")? }).is_err(), "double @")
+    check((try { validate_email(".abc@example.com")? }).is_err(), "leading dot local")
+    check((try { validate_email("abc.@example.com")? }).is_err(), "trailing dot local")
+    check((try { validate_email("a..b@example.com")? }).is_err(), "double dot local")
+    let bad_lead_hyph = "user"
+    bad_lead_hyph.push("@-example.com")
+    check((try { validate_email(bad_lead_hyph)? }).is_err(), "leading hyphen domain")
+    let bad_trail_hyph = "user"
+    bad_trail_hyph.push("@example-.com")
+    check((try { validate_email(bad_trail_hyph)? }).is_err(), "trailing hyphen domain")
+    check((try { validate_email("user@example..com")? }).is_err(), "double dot domain")
+    check((try { validate_email("user@example.com.")? }).is_err(), "trailing dot domain")
+    check((try { validate_email("user@localhost")? }).is_err(), "single label domain")
+
+    // 65-char local part must fail
+    let long_local = "a"
+    for _ in 0..64 { long_local.push("a") }
+    check((try { validate_email("${long_local}@example.com")? }).is_err(), "local > 64")
+}
+
+test "ipv4 and ipv6 cidr validators" {
+    check(validate_ipv4_cidr("192.0.2.1"), "ipv4 plain")
+    check(validate_ipv4_cidr("192.0.2.0/24"), "ipv4 /24")
+    check(validate_ipv4_cidr("0.0.0.0/0"), "ipv4 /0")
+    let oob_v4 = "256"
+    oob_v4.push(".0.0.1")
+    check(!validate_ipv4_cidr(oob_v4), "ipv4 octet > 255")
+    let lead_zero_v4 = "01"
+    lead_zero_v4.push(".2.3.4")
+    check(!validate_ipv4_cidr(lead_zero_v4), "ipv4 leading zero")
+    check(!validate_ipv4_cidr("192.0.2.0/33"), "ipv4 /33")
+
+    check(validate_ipv6_cidr("2001:db8::1"), "ipv6 plain")
+    check(validate_ipv6_cidr("2001:db8::/32"), "ipv6 /32")
+    check(validate_ipv6_cidr("::1/128"), "ipv6 loopback")
+    check(validate_ipv6_cidr("::ffff:192.0.2.1"), "ipv6 mapped ipv4")
+    check(!validate_ipv6_cidr("2001:db8:::1"), "ipv6 triple colon")
+    check(!validate_ipv6_cidr("2001::db8::1"), "ipv6 double ::")
+    check(!validate_ipv6_cidr("2001:db8::/129"), "ipv6 /129")
+}
+
+test "spf valid complex over-10-lookups ptr and permissive all" {
+    let r = analyze_spf("v=spf1 ip4:192.0.2.0/24 ip6:2001:db8::/32 include:_spf.example.org a mx -all")
+    check(r.valid, "valid spf")
+    assert_eq(r.lookup_count, 3, "include+a+mx = 3 lookups")
+    check(!r.lookup_limit_exceeded, "under 10 lookups")
+    check(r.has_all, "has_all")
+    assert_eq(r.all_qualifier, .Some(.Fail), "-all")
+    check(!r.has_ptr, "no ptr")
+
+    // Over 10 lookups (11 includes)
+    let over = analyze_spf("v=spf1 include:a.t include:b.t include:c.t include:d.t include:e.t include:f.t include:g.t include:h.t include:i.t include:j.t include:k.t -all")
+    check(!over.valid, "over 10 must be invalid")
+    assert_eq(over.lookup_count, 11, "11 lookups")
+    check(over.lookup_limit_exceeded, "limit exceeded flag")
+    check(has_code(over.errors, "TOO_MANY_LOOKUPS"), "TOO_MANY_LOOKUPS error")
+
+    // Deprecated ptr + permissive +all + trailing mechanism
+    let warn_r = analyze_spf("v=spf1 ptr +all include:late.example.com")
+    check(warn_r.has_ptr, "has_ptr")
+    check(has_code(warn_r.warnings, "DEPRECATED_PTR"), "ptr warning")
+    check(has_code(warn_r.warnings, "PERMISSIVE_PASS_ALL"), "+all warning")
+    check(has_code(warn_r.warnings, "MECHANISM_AFTER_ALL"), "after all warning")
+
+    // Malformed ip4 and missing version
+    let bad_ip4 = "v=spf1 ip4:"
+    bad_ip4.push("999")
+    bad_ip4.push(".0.0.1 -all")
+    let bad = analyze_spf(bad_ip4)
+    check(!bad.valid, "bad ip4 invalid")
+    check(has_code(bad.errors, "INVALID_IP4"), "INVALID_IP4")
+
+    let nov = analyze_spf("include:a.example.com -all")
+    check(!nov.valid, "missing v=spf1")
+    check(has_code(nov.errors, "MISSING_VERSION"), "MISSING_VERSION")
+}
+
+test "spf recursive include counting with SecureMap and cycle detection" {
+    let key = std.crypto.SipKey.from_bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+    let includes = std.SecureMap.with_key<str, str>(key)
+    includes.insert("a.example.com", "v=spf1 include:b.example.com a mx ~all")
+    includes.insert("b.example.com", "v=spf1 include:c.example.com a mx exists:%{i}.x.example.com ~all")
+    includes.insert("c.example.com", "v=spf1 a mx include:d.example.com ~all")
+    includes.insert("d.example.com", "v=spf1 ip4:198.51.100.0/24 -all")
+
+    // Root (1) + a (3) + b (4) + c (3) + d (0) = 11 > 10
+    let r = analyze_spf_with_includes("v=spf1 include:a.example.com -all", includes, 8)
+    assert_eq(r.lookup_count, 11, "recursive lookup sum")
+    check(r.lookup_limit_exceeded, "recursive over 10")
+    check(!r.valid, "recursive invalid")
+
+    // Cycle detection
+    let cyc = std.SecureMap.with_key<str, str>(key)
+    cyc.insert("loop.example.com", "v=spf1 include:loop.example.com -all")
+    let cr = analyze_spf_with_includes("v=spf1 include:loop.example.com -all", cyc, 8)
+    check(!cr.valid, "cycle invalid")
+    check(has_code(cr.errors, "INCLUDE_CYCLE"), "INCLUDE_CYCLE error")
+}
+
+test "dmarc grading strong medium weak and invalid" {
+    let strong = analyze_dmarc("v=DMARC1; p=reject; pct=100; adkim=s; aspf=s; rua=mailto:dmarc@example.com")
+    check(strong.valid, "strong valid")
+    assert_eq(strong.p, .Reject, "p=reject")
+    assert_eq(strong.grade, "A", "grade A")
+    assert_eq(strong.strength, "strong", "strength strong")
+
+    let med = analyze_dmarc("v=DMARC1; p=quarantine; pct=100; rua=mailto:dmarc@example.com")
+    check(med.valid, "med valid")
+    assert_eq(med.grade, "C", "grade C")
+    assert_eq(med.strength, "medium", "strength medium")
+
+    let weak = analyze_dmarc("v=DMARC1; p=none; rua=mailto:dmarc@example.com")
+    check(weak.valid, "weak valid")
+    assert_eq(weak.grade, "D", "grade D")
+    assert_eq(weak.strength, "weak", "strength weak")
+
+    let mon = analyze_dmarc("v=DMARC1; p=none")
+    check(mon.valid, "mon valid")
+    assert_eq(mon.grade, "E", "grade E")
+    assert_eq(mon.strength, "monitoring", "strength monitoring")
+
+    let bad = analyze_dmarc("p=reject; v=DMARC1")
+    check(!bad.valid, "v not first must fail")
+    assert_eq(bad.grade, "F", "grade F")
+
+    let bad_pct = analyze_dmarc("v=DMARC1; p=reject; pct=150")
+    check(!bad_pct.valid, "pct > 100 invalid")
+    check(has_code(bad_pct.errors, "INVALID_PCT"), "INVALID_PCT")
+}
+
+test "dkim rsa ed25519 revoked testing and sha1" {
+    // Valid ed25519 32-byte key (base64 of 32 bytes)
+    let ed = analyze_dkim("v=DKIM1; k=ed25519; p=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=")
+    check(ed.valid, "ed25519 valid")
+    assert_eq(ed.key_type, "ed25519", "key_type")
+    assert_eq(ed.key_bytes_len, 32, "32 raw bytes")
+    check(!ed.revoked, "not revoked")
+
+    // Revoked key (empty p=)
+    let rev = analyze_dkim("v=DKIM1; k=rsa; p=")
+    check(rev.valid, "revoked syntactically valid")
+    check(rev.revoked, "revoked flag")
+    check(has_code(rev.warnings, "KEY_REVOKED"), "KEY_REVOKED warning")
+
+    // Testing + sha1 + short key
+    let tw = analyze_dkim("v=DKIM1; k=rsa; h=sha1:sha256; t=y:s; p=AQIDBA==")
+    check(tw.valid, "testing syntactically valid")
+    check(tw.testing, "testing flag")
+    check(tw.strict_subdomain, "strict subdomain flag")
+    check(has_code(tw.warnings, "TESTING_MODE"), "TESTING_MODE warning")
+    check(has_code(tw.warnings, "WEAK_HASH_SHA1"), "WEAK_HASH_SHA1 warning")
+    check(has_code(tw.warnings, "KEY_TOO_SHORT"), "KEY_TOO_SHORT warning")
+
+    // Missing p tag
+    let nop = analyze_dkim("v=DKIM1; k=rsa; t=y")
+    check(!nop.valid, "missing p invalid")
+    check(has_code(nop.errors, "MISSING_PUBLIC_KEY"), "MISSING_PUBLIC_KEY")
+}

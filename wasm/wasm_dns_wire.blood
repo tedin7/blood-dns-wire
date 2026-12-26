@@ -1,0 +1,114 @@
+// WebAssembly C-ABI wrapper for dns_wire.
+// Exports:
+//   alloc(len: u32) -> u32
+//   dealloc(ptr: u32, len: u32)
+//   dns_build_query(id: u32, domain: [u8], qtype: u32, rd: u32, mut out: [u8]) -> i32
+//   dns_parse_response_json(packet: [u8], mut out: [u8]) -> i32
+//   spf_analyze_json(record: [u8], mut out: [u8]) -> i32
+//   dmarc_analyze_json(record: [u8], mut out: [u8]) -> i32
+//   dkim_analyze_json(record: [u8], mut out: [u8]) -> i32
+
+fn copy_bytes_to_out(src: [u8], mut out: [u8]) -> i32 {
+    if (src.len() > out.len()) {
+        return -2
+    }
+    if (src.len() > 2147483647) {
+        return -3
+    }
+    for i in 0..src.len() {
+        out[i] = src[i]
+    }
+    src.len().to_i32()
+}
+
+fn copy_str_to_out(s: str, mut out: [u8]) -> i32 {
+    let n = s.len()
+    if (n > out.len()) {
+        return -2
+    }
+    if (n > 2147483647) {
+        return -3
+    }
+    for i in 0..n {
+        out[i] = s.byte(i)
+    }
+    n.to_i32()
+}
+
+extern service BloodMem {
+    fn rt_alloc(len: u32, align: u32) -> u32 = "blood_alloc";
+    fn rt_free(ptr: u32, len: u32) = "blood_free";
+}
+
+@export("alloc")
+pub fn alloc(len: u32) -> u32 needs { BloodMem } {
+    let size = if (len == 0) { 1 } else { len }
+    BloodMem.rt_alloc(size, 16)
+}
+
+@export("dealloc")
+pub fn dealloc(ptr: u32, len: u32) needs { BloodMem } {
+    if (ptr != 0) {
+        let size = if (len == 0) { 1 } else { len }
+        BloodMem.rt_free(ptr, size)
+    }
+}
+
+@export("dns_build_query")
+pub fn wasm_dns_build_query(id: u32, domain: [u8], qtype: u32, rd: u32, mut out: [u8]) -> i32 {
+    let name = std.text.from_utf8_slice(domain) catch {
+        std.Malformed { .. } => return -1
+    }
+    let wire = dns_wire.build_query(
+        id.to_u16(),
+        name,
+        dns_wire.RRType.from_u16(qtype.to_u16()),
+        rd != 0,
+    ) catch {
+        dns_wire.DnsError.Truncated
+        | dns_wire.DnsError.InvalidName
+        | dns_wire.DnsError.LabelTooLong
+        | dns_wire.DnsError.NameTooLong
+        | dns_wire.DnsError.CompressionLoop
+        | dns_wire.DnsError.TooManyJumps
+        | dns_wire.DnsError.InvalidPointer
+        | dns_wire.DnsError.InvalidRdata
+        | dns_wire.DnsError.TooManyRecords
+        | dns_wire.DnsError.MessageTooLarge
+        | dns_wire.DnsError.InvalidInput => return -1,
+    }
+    copy_bytes_to_out(wire.view_of(), mut out)
+}
+
+@export("dns_parse_response_json")
+pub fn wasm_dns_parse_response_json(packet: [u8], mut out: [u8]) -> i32 {
+    let json = dns_wire.dns_parse_response_json(packet)
+    copy_str_to_out(json, mut out)
+}
+
+@export("spf_analyze_json")
+pub fn wasm_spf_analyze_json(record: [u8], mut out: [u8]) -> i32 {
+    let rec = std.text.from_utf8_slice(record) catch {
+        std.Malformed { .. } => return copy_str_to_out("{\"valid\":false,\"error\":\"invalid UTF-8 input\"}", mut out)
+    }
+    let json = dns_wire.spf_analyze_json(rec)
+    copy_str_to_out(json, mut out)
+}
+
+@export("dmarc_analyze_json")
+pub fn wasm_dmarc_analyze_json(record: [u8], mut out: [u8]) -> i32 {
+    let rec = std.text.from_utf8_slice(record) catch {
+        std.Malformed { .. } => return copy_str_to_out("{\"valid\":false,\"error\":\"invalid UTF-8 input\"}", mut out)
+    }
+    let json = dns_wire.dmarc_analyze_json(rec)
+    copy_str_to_out(json, mut out)
+}
+
+@export("dkim_analyze_json")
+pub fn wasm_dkim_analyze_json(record: [u8], mut out: [u8]) -> i32 {
+    let rec = std.text.from_utf8_slice(record) catch {
+        std.Malformed { .. } => return copy_str_to_out("{\"valid\":false,\"error\":\"invalid UTF-8 input\"}", mut out)
+    }
+    let json = dns_wire.dkim_analyze_json(rec)
+    copy_str_to_out(json, mut out)
+}

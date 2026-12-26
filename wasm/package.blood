@@ -1,0 +1,20 @@
+Package {
+    name: "wasm_dns_wire"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "dns_wire", source: .Path { path: ".." } }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "blood_alloc"
+            "blood_free"
+            "alloc"
+            "dealloc"
+            "dns_build_query"
+            "dns_parse_response_json"
+            "spf_analyze_json"
+            "dmarc_analyze_json"
+            "dkim_analyze_json"
+        ]
+    }
+}
