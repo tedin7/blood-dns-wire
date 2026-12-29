@@ -1,5 +1,7 @@
 # blood-dns-wire
 
+[![BloodPkg](https://bloodpkg.org/badge/tedin7/blood-dns-wire.svg)](https://bloodpkg.org/pkg/tedin7/blood-dns-wire/)
+
 Pure-Blood **RFC 1035 DNS wire codec**, **RFC 8484 DNS-over-HTTPS (DoH) query builder**, and **SPF / DMARC / DKIM / email-syntax diagnostic engine**, plus a standalone WebAssembly `cdylib` wrapper (`wasm/`).
 
 > Independent community project, not part of Blood.
