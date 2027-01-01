@@ -1,13 +1,13 @@
-# Join `blood-dns-wire` (Humans & Coding Agents)
+# Join `bussola` (Humans & Coding Agents)
 
-Welcome! `blood-dns-wire` is an open-source Blood library (`tedin7/blood-dns-wire`, MIT licensed).
+Welcome! `bussola` is an open-source Blood library (`tedin7/bussola`, MIT licensed).
 
 ## One-Line Prompt for a Coding Agent
 
 Paste this into Claude Code, Antigravity, Codex, OpenCode, or any coding agent:
 
 ```text
-Clone https://github.com/tedin7/blood-dns-wire, read JOIN.md, docs/ROADMAP.md, llms.txt, and CONTRIBUTING.md, pick one open `good first issue` or `help wanted` issue, implement a minimal well-tested fix keeping capabilities unchanged, run the exact Blood 0.0.28 checks from JOIN.md, and open a PR explaining what you verified.
+Clone https://github.com/tedin7/bussola, read JOIN.md, docs/ROADMAP.md, llms.txt, and CONTRIBUTING.md, pick one open `good first issue` or `help wanted` issue, implement a minimal well-tested fix keeping capabilities unchanged, run the exact Blood 0.0.28 checks from JOIN.md, and open a PR explaining what you verified.
 ```
 
 ## Verify Locally (Blood `0.0.28`)
@@ -31,8 +31,8 @@ For fast inner-loop iteration while editing, use `blood test --dev`. Run the ful
 
 ## Where to Start
 
-- Open issues: <https://github.com/tedin7/blood-dns-wire/issues>
+- Open issues: <https://github.com/tedin7/bussola/issues>
 - Roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md)
 - Contributing guide: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - Machine-readable overview: [`llms.txt`](llms.txt)
-- Discussions: <https://github.com/tedin7/blood-dns-wire/discussions>
+- Discussions: <https://github.com/tedin7/bussola/discussions>

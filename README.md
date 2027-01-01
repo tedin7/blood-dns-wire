@@ -1,8 +1,8 @@
-# blood-dns-wire
+# bussola
 
-[![BloodPkg](https://bloodpkg.org/badge/tedin7/blood-dns-wire.svg)](https://bloodpkg.org/pkg/tedin7/blood-dns-wire/)
+[![BloodPkg](https://bloodpkg.org/badge/tedin7/bussola.svg)](https://bloodpkg.org/pkg/tedin7/bussola/)
 
-[![CI](https://github.com/tedin7/blood-dns-wire/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/blood-dns-wire/actions/workflows/ci.yml) &nbsp; [Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
+[![CI](https://github.com/tedin7/bussola/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/bussola/actions/workflows/ci.yml) &nbsp; [Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
 
 Pure-Blood **RFC 1035 DNS wire codec**, **RFC 8484 DNS-over-HTTPS (DoH) query builder**, and **SPF / DMARC / DKIM / email-syntax diagnostic engine**, plus a standalone WebAssembly `cdylib` wrapper (`wasm/`).
 
@@ -40,7 +40,7 @@ Full typed encode/decode round-trip support:
 Add from Git (pinned to a tag or full commit SHA):
 
 ```sh
-blood pkg add github:tedin7/blood-dns-wire@v0.1.0 --name dns_wire
+blood pkg add github:tedin7/bussola@v0.1.0 --name dns_wire
 ```
 
 Required capabilities for the root library:

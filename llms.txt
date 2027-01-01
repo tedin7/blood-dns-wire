@@ -1,11 +1,11 @@
-# blood-dns-wire
+# bussola
 
 > Pure-Blood RFC 1035 DNS wire codec, RFC 8484 DoH builder, and SPF/DMARC/DKIM/email-syntax diagnostic engine (plus WebAssembly cdylib).
 
 ## Install
 
-- `blood pkg add github:tedin7/blood-dns-wire@v0.1.0 --name dns_wire`
-- Repository: https://github.com/tedin7/blood-dns-wire
+- `blood pkg add github:tedin7/bussola@v0.1.0 --name dns_wire`
+- Repository: https://github.com/tedin7/bussola
 - Package name: `dns_wire`
 - Capabilities: caps: [] (zero unsafe, zero FFI, std.SecureMap for SPF includes; optional wasm_dns_wire cdylib)
 - Toolchain verified: Blood 0.0.28
@@ -32,5 +32,5 @@
 - [JOIN.md](JOIN.md): One-line coding-agent prompt and contributor quickstart
 - [docs/ROADMAP.md](docs/ROADMAP.md): Current capabilities and planned expansion
 - [CONTRIBUTING.md](CONTRIBUTING.md): Project layout, local checks, and PR checklist
-- [Issues](https://github.com/tedin7/blood-dns-wire/issues): Scoped `good first issue` and `help wanted` tasks
-- [Discussions](https://github.com/tedin7/blood-dns-wire/discussions): Design ideas and questions
+- [Issues](https://github.com/tedin7/bussola/issues): Scoped `good first issue` and `help wanted` tasks
+- [Discussions](https://github.com/tedin7/bussola/discussions): Design ideas and questions

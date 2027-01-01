@@ -1,6 +1,6 @@
-# Contributing to `blood-dns-wire`
+# Contributing to `bussola`
 
-Thanks for contributing to `blood-dns-wire`! Contributions from both humans and coding agents are welcome. For a fast agent-ready prompt, see [`JOIN.md`](JOIN.md).
+Thanks for contributing to `bussola`! Contributions from both humans and coding agents are welcome. For a fast agent-ready prompt, see [`JOIN.md`](JOIN.md).
 
 ## Requirements
 

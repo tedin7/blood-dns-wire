@@ -1,4 +1,4 @@
-# Roadmap — `blood-dns-wire`
+# Roadmap — `bussola`
 
 > Pure-Blood RFC 1035 DNS wire codec, RFC 8484 DoH builder, and SPF/DMARC/DKIM/email-syntax diagnostic engine (plus WebAssembly cdylib).
 
@@ -37,6 +37,6 @@
 
 ## Contributing to This Roadmap
 
-- Pick a scoped task from [open issues](https://github.com/tedin7/blood-dns-wire/issues) or start a thread in [Discussions](https://github.com/tedin7/blood-dns-wire/discussions).
+- Pick a scoped task from [open issues](https://github.com/tedin7/bussola/issues) or start a thread in [Discussions](https://github.com/tedin7/bussola/discussions).
 - Coding agents can start immediately via [`JOIN.md`](../JOIN.md).
 - See [`CONTRIBUTING.md`](../CONTRIBUTING.md) for local check, lint, and test steps.
