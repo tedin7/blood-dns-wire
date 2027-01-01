@@ -1,28 +1,65 @@
-# bussola
+<p align="center">
+  <a href="https://tedin7.github.io/bussola/">
+    <img src="site/headline.png" alt="bussola — Pure-Blood DNS wire codec & email-auth engine" width="838">
+  </a>
+</p>
 
-[![BloodPkg](https://bloodpkg.org/badge/tedin7/bussola.svg)](https://bloodpkg.org/pkg/tedin7/bussola/)
+<p align="center">
+  <a href="https://tedin7.github.io/bussola/">Live Demo</a> ·
+  <a href="docs/ROADMAP.md">Roadmap</a> ·
+  <a href="JOIN.md">Join with an agent</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="skills/bussola/SKILL.md">Agent Skill</a> ·
+  <a href="llms.txt">llms.txt</a>
+</p>
 
-[![CI](https://github.com/tedin7/bussola/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/bussola/actions/workflows/ci.yml) &nbsp; [Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
+<p align="center">
+  <a href="https://github.com/tedin7/bussola/actions/workflows/ci.yml"><img src="https://github.com/tedin7/bussola/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://bloodpkg.org/pkg/tedin7/bussola/"><img src="https://bloodpkg.org/badge/tedin7/bussola.svg" alt="BloodPkg"></a>
+</p>
 
 Pure-Blood **RFC 1035 DNS wire codec**, **RFC 8484 DNS-over-HTTPS (DoH) query builder**, and **SPF / DMARC / DKIM / email-syntax diagnostic engine**, plus a standalone WebAssembly `cdylib` wrapper (`wasm/`).
 
 > Independent community project, not part of Blood.
 
+## Install
+
+```sh
+blood pkg add github:tedin7/bussola@v0.1.0 --name dns_wire
+```
+
+Use with a coding agent:
+
+```sh
+npx skills add tedin7/bussola
+```
+
+Requires zero capabilities (`caps: []`) and zero transitive `grants`.
+
+## You need | You write
+
+| You need | You write |
+| --- | --- |
+| Build a DNS wire query | `let wire = dns_wire.build_query(0x1234, "example.com", .MX, true)?` |
+| Decode untrusted DNS bytes | `let msg = dns_wire.decode_message(wire.view_of())?` |
+| Build an RFC 8484 DoH URL | `let doh = dns_wire.build_doh_query("https://dns.google/dns-query", "www.example.com", .A)?` |
+| Audit an SPF record | `let spf = dns_wire.analyze_spf("v=spf1 ip4:192.0.2.0/24 include:_spf.example.org -all")` |
+| Count recursive SPF includes | `dns_wire.analyze_spf_with_includes(rec, includes_secure_map, 8)` |
+| Grade DMARC / check DKIM | `dns_wire.analyze_dmarc(txt)` · `dns_wire.analyze_dkim(txt)` |
+| Serialize to JSON | `dns_wire.dns_parse_response_json(bytes)` · `dns_wire.dmarc_analyze_json(txt)` |
+
 ## Highlights
 
-- **Zero capabilities (`caps: []`)** on the root `dns_wire` library package.
-- **Zero `unsafe`** in `dns_wire`.
+- **Zero capabilities (`caps: []`)** and **zero `unsafe`** in `dns_wire`.
 - **HashDoS-safe maps:** caller-supplied resolved SPF include records use `std.SecureMap`.
-- **Strict bounds on untrusted input:** message size `<= 65535` bytes, domain labels `<= 63` bytes, wire domain names `<= 255` bytes, compression pointer anti-loop & backward-only check with `MAX_POINTER_JUMPS = 16`, section record cap `1024`, TXT chunk cap `256`, text record analysis cap `4096` bytes, and SPF include recursion depth clamped to `<= 16`.
-- **RFC 8259 JSON serializers** using `std.json.push_str` for proper escaping of quotes, backslashes, and control characters.
+- **Strict bounds on untrusted input:** message size `<= 65535` bytes, domain labels `<= 63`, wire domain names `<= 255`, compression pointer anti-loop & backward-only check (`MAX_POINTER_JUMPS = 16`), section record cap `1024`, TXT chunk cap `256`, text record analysis cap `4096` bytes, and SPF recursion depth clamped to `<= 16`.
+- **RFC 8259 JSON serializers** using `std.json.push_str`.
 - **Standalone WebAssembly target (`wasm_dns_wire`)** exporting `alloc`, `dealloc`, `dns_build_query`, `dns_parse_response_json`, `spf_analyze_json`, `dmarc_analyze_json`, and `dkim_analyze_json`.
 
 ## Supported DNS Resource Record Types
 
-Full typed encode/decode round-trip support:
-
 | Type | Code | Notes |
-|---|---:|---|
+| --- | ---: | --- |
 | `A` | 1 | IPv4 (4 bytes) |
 | `NS` | 2 | Compressed/uncompressed domain name |
 | `CNAME` | 5 | Compressed/uncompressed domain name |
@@ -35,71 +72,6 @@ Full typed encode/decode round-trip support:
 | `CAA` | 257 | `flags`, ASCII alnum `tag`, raw `value` |
 | Unknown | any | Preserved verbatim as `RData.Raw { rrtype, data }` |
 
-## Installation
-
-Add from Git (pinned to a tag or full commit SHA):
-
-```sh
-blood pkg add github:tedin7/bussola@v0.1.0 --name dns_wire
-```
-
-Required capabilities for the root library:
-
-- `caps: []` (none)
-- `grants`: none
-
-## Usage
-
-### Build and decode a DNS message
-
-```blood
-let wire = dns_wire.build_query(0x1234, "example.com", .MX, true)?
-let msg = dns_wire.decode_message(wire.view_of())?
-let json = dns_wire.dns_parse_response_json(wire.view_of())
-```
-
-### Build a DoH (RFC 8484) query
-
-Uses `id = 0` per RFC 8484 §4.1 and unpadded base64url encoding:
-
-```blood
-let doh = dns_wire.build_doh_query("https://dns.google/dns-query", "www.example.com", .A)?
-// doh.dns_param == "AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB"
-// doh.get_url   == "https://dns.google/dns-query?dns=AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB"
-// doh.content_type == "application/dns-message"
-```
-
-### SPF, DMARC, DKIM, and email diagnostics
-
-```blood
-let spf = dns_wire.analyze_spf("v=spf1 ip4:192.0.2.0/24 include:_spf.example.org a mx -all")
-// spf.lookup_count == 3, spf.valid == true
-
-let dmarc = dns_wire.analyze_dmarc("v=DMARC1; p=reject; pct=100; adkim=s; aspf=s; rua=mailto:dmarc@example.com")
-// dmarc.grade == "A", dmarc.strength == "strong"
-
-let dkim = dns_wire.analyze_dkim("v=DKIM1; k=ed25519; p=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=")
-// dkim.key_type == "ed25519", dkim.key_bytes_len == 32, dkim.revoked == false
-
-let email = dns_wire.validate_email("User.Name+tag@Example.COM")?
-// email.local == "User.Name+tag", email.domain == "example.com"
-```
-
-### Recursive SPF lookup counting
-
-Pass caller-resolved included SPF records in a `std.SecureMap<str, str>`:
-
-```blood
-let report = dns_wire.analyze_spf_with_includes("v=spf1 include:a.example.com -all", includes, 8)
-```
-
-### JSON helpers
-
-- `dns_wire.dns_parse_response_json(packet: [u8]) -> str`
-- `dns_wire.spf_analyze_json(record: str) -> str`
-- `dns_wire.dmarc_analyze_json(record: str) -> str`
-- `dns_wire.dkim_analyze_json(record: str) -> str`
-
 ## Building & Testing
 
 ```sh
@@ -107,41 +79,35 @@ blood check --all-errors
 blood test --dev
 blood test --release
 blood lint
-```
-
-### WebAssembly build
-
-```sh
-mkdir -p dist
 blood build wasm --target wasm32-unknown-unknown --emit cdylib -o dist/blood_dns_wire.wasm
 ```
 
-Exported functions (Blood `cdylib` ABI passes slices as `(ptr, len)`):
-
-- `alloc(len: u32) -> u32`
-- `dealloc(ptr: u32, len: u32)`
-- `dns_build_query(id: u32, domain_ptr, domain_len, qtype: u32, rd: u32, out_ptr, out_cap) -> i32`
-- `dns_parse_response_json(packet_ptr, packet_len, out_ptr, out_cap) -> i32`
-- `spf_analyze_json(record_ptr, record_len, out_ptr, out_cap) -> i32`
-- `dmarc_analyze_json(record_ptr, record_len, out_ptr, out_cap) -> i32`
-- `dkim_analyze_json(record_ptr, record_len, out_ptr, out_cap) -> i32`
-
-Return values for the 5 query/analysis exports are bytes written (`>= 0`), `-1` on invalid query input, or `-2` if the output buffer is too small.
+Return values for the 5 query/analysis WASM exports are bytes written (`>= 0`), `-1` on invalid query input, or `-2` if the output buffer is too small.
 
 ## Limits
 
 - Pure codec and analyzer: performs **no network sockets or live DNS lookups**.
-- **SPF lookup count** is static/single-record unless the caller supplies resolved records to `analyze_spf_with_includes`.
+- **SPF lookup count** is static/single-record unless caller supplies resolved records to `analyze_spf_with_includes`.
 - **Void lookup count** (RFC 7208 §4.6.4) cannot be determined exactly without live DNS; `void_lookup_risk` flags records with more than 2 DNS-querying mechanisms.
 - **DNS name compression** decoding rejects forward jumps, self-loops, out-of-bounds targets, targets inside the 12-byte header, and chains exceeding 16 jumps. Encoder emits uncompressed labels (valid per RFC 1035).
 - **TXT chunks** must be valid UTF-8 for `RData.TXT`; unknown RR types preserve arbitrary binary payloads verbatim.
 - **DMARC URI syntax** checks `mailto:` scheme, optional `!size` suffix, and email syntax; it does not fetch external report authorization records.
 - **DKIM key check** validates base64 structure and checks approximate DER/raw byte lengths (`<162` / `<270` bytes for RSA, `!=32` for `ed25519`); it does not perform cryptographic signature verification.
-- Pre-alpha Blood ecosystem: APIs may evolve before `1.0`.
+- Pre-alpha Blood ecosystem (`0.0.28`).
+
+## Help build it
+
+Paste this into your coding agent to pick up an [open issue](https://github.com/tedin7/bussola/issues):
+
+```text
+Clone https://github.com/tedin7/bussola, read AGENTS.md, JOIN.md, and docs/ROADMAP.md, pick one open issue, implement it keeping caps: [] and zero unsafe, verify with `blood check --all-errors`, `blood lint`, and `BLOOD_NO_VERDICT_CACHE=1 blood test`, and open a focused PR.
+```
+
+See [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## AI Assistance
 
-This library, its tests, and this documentation were written with AI assistance and verified with the Blood compiler, test runner, linter, and WebAssembly build.
+Written with AI assistance and verified with the Blood compiler, test runner, linter, and WebAssembly build.
 
 ## License
 

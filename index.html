@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>bussola — Pure-Blood DNS Wire Codec &amp; Email Auth Engine</title>
+<meta name="description" content="Zero-capability RFC 1035 DNS wire codec, RFC 8484 DoH query builder, SPF/DMARC/DKIM diagnostic engine, and standalone WebAssembly cdylib in pure Blood.">
+<meta property="og:title" content="bussola — DNS Wire Codec & Email Auth Compass">
+<meta property="og:description" content="RFC 1035 DNS wire codec with anti-loop pointer checks, RFC 8484 DoH, and SPF/DMARC/DKIM diagnostics.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://tedin7.github.io/bussola/">
+<meta property="og:image" content="https://tedin7.github.io/bussola/site/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="bussola — DNS Wire Codec & Email Auth Compass">
+<meta name="twitter:description" content="Zero-cap pure-Blood RFC 1035 DNS codec, DoH builder, and SPF/DMARC/DKIM engine.">
+<meta name="twitter:image" content="https://tedin7.github.io/bussola/site/share.png">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%230e1726' stroke='%23eab308' stroke-width='2'/%3E%3Cpolygon points='16,5 19,16 16,14 13,16' fill='%23eab308'/%3E%3Cpolygon points='16,27 19,16 16,18 13,16' fill='%2338bdf8'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #0e1726;
+    --surface: #142238;
+    --card: #1a2d49;
+    --line: #284266;
+    --ink: #e2e8f0;
+    --muted: #94a3b8;
+    --brass: #eab308;
+    --brass-soft: #422006;
+    --sky: #38bdf8;
+    --sky-soft: #0c4a6e;
+    --ok: #22c55e;
+    --warn: #f97316;
+    --serif: Georgia, "Times New Roman", serif;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 15.5px; line-height: 1.55; }
+  .chart-band {
+    background: linear-gradient(180deg, #111d30 0%, #0e1726 100%);
+    background-image:
+      linear-gradient(to right, rgba(56,189,248,0.06) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(56,189,248,0.06) 1px, transparent 1px);
+    background-size: 48px 48px;
+    border-bottom: 2px solid var(--brass);
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+  nav { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 18px 0; border-bottom: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: 10px; font-family: var(--serif); font-size: 1.5rem; font-weight: 700; color: var(--ink); text-decoration: none; }
+  .brand small { font-family: var(--mono); font-size: 0.78rem; color: var(--brass); border: 1px solid var(--brass); padding: 2px 7px; border-radius: 4px; }
+  .navlinks { display: flex; flex-wrap: wrap; gap: 16px; font-size: 0.92rem; }
+  .navlinks a { color: var(--muted); text-decoration: none; font-weight: 600; }
+  .navlinks a:hover { color: var(--brass); }
+
+  .hero { padding: 40px 0 44px; display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 28px; align-items: center; }
+  .eyebrow { font-family: var(--mono); font-size: 0.78rem; color: var(--brass); letter-spacing: 0.08em; text-transform: uppercase; margin: 0 0 10px; }
+  h1 { font-family: var(--serif); font-size: clamp(2.6rem, 6vw, 4.1rem); margin: 0 0 12px; line-height: 1.02; color: #f1f5f9; }
+  .lead { color: var(--muted); margin: 0 0 18px; max-width: 52ch; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+  .pill { font-family: var(--mono); font-size: 0.78rem; padding: 4px 10px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+  .pill.brass { border-color: var(--brass); background: var(--brass-soft); color: #fde047; }
+  .pill.sky { border-color: var(--sky); background: var(--sky-soft); color: #7dd3fc; }
+
+  .cmd {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--brass);
+    border-radius: 6px; padding: 9px 12px; margin-bottom: 8px; font-family: var(--mono); font-size: 0.8rem; overflow-x: auto;
+  }
+  .cmd code { white-space: nowrap; color: #f1f5f9; }
+  .btn {
+    background: var(--brass); color: #1c1917; border: none; border-radius: 4px;
+    padding: 6px 12px; font-family: var(--mono); font-size: 0.76rem; font-weight: 800; cursor: pointer; white-space: nowrap;
+  }
+  .btn:hover { background: #facc15; }
+  .btn.sky { background: var(--sky-soft); color: #7dd3fc; border: 1px solid var(--sky); }
+  .btn.sky:hover { background: #075985; }
+
+  .video-frame { background: var(--surface); border: 2px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .video-frame video { display: block; width: 100%; height: auto; }
+  .video-foot { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); font-family: var(--mono); font-size: 0.76rem; color: var(--muted); }
+
+  main { padding: 36px 0 64px; }
+  section { margin-bottom: 44px; }
+  h2 { font-family: var(--serif); font-size: 1.75rem; margin: 0 0 8px; color: #f1f5f9; }
+  .sub { color: var(--muted); margin: 0 0 18px; }
+
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .tab {
+    font-family: var(--mono); font-size: 0.82rem; font-weight: 700; padding: 8px 14px;
+    background: var(--surface); color: var(--muted); border: 1px solid var(--line); border-radius: 6px; cursor: pointer;
+  }
+  .tab.active { background: var(--brass); color: #1c1917; border-color: var(--brass); }
+  .widget { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+  .controls { display: grid; grid-template-columns: 1.4fr 0.7fr auto; gap: 10px; align-items: end; margin-bottom: 14px; }
+  label { display: block; font-family: var(--mono); font-size: 0.76rem; color: var(--sky); margin-bottom: 4px; }
+  input[type="text"], select, textarea {
+    width: 100%; background: var(--bg); color: var(--ink); border: 1px solid var(--line);
+    border-radius: 6px; padding: 8px 10px; font-family: var(--mono); font-size: 0.88rem;
+  }
+  input[type="text"]:focus, select:focus, textarea:focus { outline: none; border-color: var(--brass); }
+  .packet-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .pkt-seg { background: var(--bg); border: 1px solid var(--sky); border-radius: 6px; padding: 8px 10px; font-family: var(--mono); font-size: 0.78rem; }
+  .pkt-seg strong { display: block; color: var(--brass); font-size: 0.72rem; margin-bottom: 2px; }
+  .hex-dump { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font-family: var(--mono); font-size: 0.8rem; color: #7dd3fc; word-break: break-all; }
+  .metric-row { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-family: var(--mono); font-size: 0.84rem; font-variant-numeric: tabular-nums; }
+  .metric-box { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; min-width: 140px; }
+  .metric-box span { display: block; font-size: 0.72rem; color: var(--muted); }
+  .metric-box strong { font-size: 1.15rem; color: var(--brass); }
+
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  th { font-family: var(--mono); font-size: 0.78rem; color: var(--brass); text-transform: uppercase; background: var(--card); }
+  td code { font-family: var(--mono); font-size: 0.82rem; color: #7dd3fc; background: var(--bg); padding: 2px 5px; border-radius: 3px; }
+
+  .issue-row {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--sky);
+    border-radius: 8px; padding: 12px 14px; margin-bottom: 10px;
+  }
+  .issue-row a { color: #f1f5f9; text-decoration: none; font-weight: 600; }
+  .issue-row a:hover { color: var(--brass); }
+  .num { font-family: var(--mono); font-size: 0.82rem; color: var(--brass); margin-right: 8px; }
+
+  footer { border-top: 1px solid var(--line); padding: 20px 0 40px; color: var(--muted); font-size: 0.88rem; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
+  footer a { color: var(--sky); text-decoration: none; }
+
+  @media (max-width: 840px) {
+    .hero { grid-template-columns: 1fr; }
+    .controls { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="chart-band">
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="#">
+        <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="13" fill="none" stroke="#eab308" stroke-width="2.2"/><polygon points="16,4 19,16 16,14 13,16" fill="#eab308"/><polygon points="16,28 19,16 16,18 13,16" fill="#38bdf8"/></svg>
+        bussola <small>dns_wire</small>
+      </a>
+      <div class="navlinks">
+        <a href="#inspector">Inspector</a>
+        <a href="#api">API</a>
+        <a href="#issues">Send your agent</a>
+        <a href="https://github.com/tedin7/bussola">GitHub</a>
+      </div>
+    </nav>
+    <div class="hero">
+      <div>
+        <p class="eyebrow">RFC 1035 · RFC 8484 DoH · SPF / DMARC / DKIM</p>
+        <h1>bussola</h1>
+        <p class="lead">Chart DNS wire packets safely in pure Blood. Backward-only compression pointer guards, 10 typed resource records, RFC 8484 base64url DoH queries, and email-auth grading — plus a standalone WebAssembly <code>cdylib</code>.</p>
+        <div class="pills">
+          <span class="pill brass">v0.1.0</span>
+          <span class="pill sky">caps: []</span>
+          <span class="pill">MAX_POINTER_JUMPS = 16</span>
+          <span class="pill">MIT</span>
+        </div>
+        <div class="cmd">
+          <code id="install-cmd">blood pkg add github:tedin7/bussola@v0.1.0 --name dns_wire</code>
+          <button class="btn" data-copy="install-cmd">Copy</button>
+        </div>
+        <div class="cmd">
+          <code id="skill-cmd">npx skills add tedin7/bussola</code>
+          <button class="btn sky" data-copy="skill-cmd">Copy</button>
+        </div>
+      </div>
+      <div class="video-frame">
+        <video id="demo-video" autoplay loop muted playsinline preload="metadata" poster="site/share.png">
+          <source src="site/demo.mp4" type="video/mp4">
+        </video>
+        <div class="video-foot">
+          <span>RFC 1035 pointer guard · RR decoder · email auth</span>
+          <button class="btn sky" id="video-toggle" type="button">Pause</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<main class="wrap">
+  <section id="inspector">
+    <h2>Live DNS Packet &amp; SPF / DMARC Inspector</h2>
+    <p class="sub">Switch tabs to craft an RFC 1035 wire query with RFC 8484 base64url DoH URL, or audit SPF lookup counts and DMARC policy strength.</p>
+    <div class="tabs">
+      <button class="tab active" data-tab="dns" type="button">DNS Wire &amp; DoH Builder</button>
+      <button class="tab" data-tab="auth" type="button">SPF / DMARC Grader</button>
+    </div>
+
+    <div class="widget" id="pane-dns">
+      <div class="controls">
+        <div><label for="dns-domain">Domain name</label><input id="dns-domain" type="text" value="www.example.com"></div>
+        <div>
+          <label for="dns-type">RR Type</label>
+          <select id="dns-type">
+            <option value="1">A (1)</option>
+            <option value="28">AAAA (28)</option>
+            <option value="15">MX (15)</option>
+            <option value="16">TXT (16)</option>
+            <option value="5">CNAME (5)</option>
+            <option value="2">NS (2)</option>
+            <option value="6">SOA (6)</option>
+            <option value="12">PTR (12)</option>
+            <option value="33">SRV (33)</option>
+            <option value="257">CAA (257)</option>
+          </select>
+        </div>
+        <button class="btn sky" id="copy-doh" type="button">Copy DoH URL</button>
+      </div>
+      <div class="packet-bar" id="pkt-segs"></div>
+      <div class="hex-dump" id="pkt-hex"></div>
+      <div class="metric-row" id="pkt-meta"></div>
+    </div>
+
+    <div class="widget" id="pane-auth" style="display:none;">
+      <div style="display:grid; gap:14px;">
+        <div>
+          <label for="spf-in">SPF Record (RFC 7208 — max 10 DNS lookups)</label>
+          <input id="spf-in" type="text" value="v=spf1 ip4:192.0.2.0/24 include:_spf.example.org a mx -all">
+        </div>
+        <div>
+          <label for="dmarc-in">DMARC Record (RFC 7489)</label>
+          <input id="dmarc-in" type="text" value="v=DMARC1; p=reject; pct=100; adkim=s; aspf=s; rua=mailto:dmarc@example.com">
+        </div>
+      </div>
+      <div class="metric-row" id="auth-metrics"></div>
+    </div>
+  </section>
+
+  <section id="api">
+    <h2>You need | You write</h2>
+    <p class="sub">Pure codec and analyzer with zero network sockets, zero <code>unsafe</code>, and <code>std.SecureMap</code>-protected SPF recursion.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>You need</th><th>You write</th></tr></thead>
+        <tbody>
+          <tr><td>Build a DNS wire query</td><td><code>dns_wire.build_query(0x1234, "example.com", .MX, true)?</code></td></tr>
+          <tr><td>Decode untrusted DNS bytes</td><td><code>dns_wire.decode_message(wire.view_of())?</code></td></tr>
+          <tr><td>RFC 8484 DoH GET query</td><td><code>dns_wire.build_doh_query("https://dns.google/dns-query", "www.example.com", .A)?</code></td></tr>
+          <tr><td>Count static SPF lookups</td><td><code>dns_wire.analyze_spf("v=spf1 include:_spf.example.org a mx -all")</code></td></tr>
+          <tr><td>Grade DMARC / check DKIM</td><td><code>dns_wire.analyze_dmarc(txt)</code> · <code>dns_wire.analyze_dkim(txt)</code></td></tr>
+          <tr><td>Emit RFC 8259 JSON</td><td><code>dns_wire.dns_parse_response_json(packet)</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="issues">
+    <h2>Send your agent</h2>
+    <p class="sub">Open issues in <code>tedin7/bussola</code> — click to copy a complete prompt for your coding agent.</p>
+    <div id="issues-list"></div>
+  </section>
+
+  <footer>
+    <span>bussola (<code>dns_wire</code>) · MIT License · Independent project, not part of Blood.</span>
+    <span><a href="https://github.com/tedin7/bussola">GitHub</a> · <a href="docs/ROADMAP.md">Roadmap</a> · <a href="SECURITY.md">Security</a> · <a href="llms.txt">llms.txt</a></span>
+  </footer>
+</main>
+
+<script>
+(function(){
+  const vid = document.getElementById("demo-video");
+  const vbtn = document.getElementById("video-toggle");
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    vid.pause(); vid.removeAttribute("autoplay"); vbtn.textContent = "Play";
+  }
+  vbtn.addEventListener("click", () => {
+    if (vid.paused) { vid.play(); vbtn.textContent = "Pause"; }
+    else { vid.pause(); vbtn.textContent = "Play"; }
+  });
+  function copyText(txt, btn) {
+    navigator.clipboard.writeText(txt).then(() => {
+      const old = btn.textContent; btn.textContent = "Copied";
+      setTimeout(() => btn.textContent = old, 1200);
+    });
+  }
+  document.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", () => copyText(document.getElementById(b.dataset.copy).textContent, b)));
+
+  document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach(x => x.classList.remove("active"));
+    t.classList.add("active");
+    document.getElementById("pane-dns").style.display = t.dataset.tab === "dns" ? "block" : "none";
+    document.getElementById("pane-auth").style.display = t.dataset.tab === "auth" ? "block" : "none";
+  }));
+
+  let lastDoh = "";
+  function buildDns() {
+    const dom = document.getElementById("dns-domain").value.trim().replace(/\.$/, "");
+    const qtype = parseInt(document.getElementById("dns-type").value, 10);
+    const segs = document.getElementById("pkt-segs");
+    const hexEl = document.getElementById("pkt-hex");
+    const meta = document.getElementById("pkt-meta");
+    const labels = dom ? dom.split(".").filter(Boolean) : [];
+    const bad = labels.some(l => l.length > 63 || !/^[A-Za-z0-9_-]+$/.test(l));
+    if (!labels.length || bad) {
+      segs.innerHTML = `<div class="pkt-seg" style="border-color:var(--warn);"><strong>INVALID</strong>Enter a valid DNS domain (labels 1..63 chars).</div>`;
+      hexEl.textContent = "—"; meta.innerHTML = ""; return;
+    }
+    const bytes = [0x00,0x00, 0x01,0x00, 0x00,0x01, 0x00,0x00, 0x00,0x00, 0x00,0x00]; // RFC 8484 id=0, RD=1, QDCOUNT=1
+    const qnameParts = [];
+    for (const l of labels) {
+      bytes.push(l.length);
+      for (const ch of l) bytes.push(ch.charCodeAt(0));
+      qnameParts.push(`(${l.length})${l}`);
+    }
+    bytes.push(0x00);
+    bytes.push((qtype >> 8) & 255, qtype & 255);
+    bytes.push(0x00, 0x01); // IN class
+    const b64 = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    lastDoh = `https://dns.google/dns-query?dns=${b64}`;
+    const hex = bytes.map(b => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+    segs.innerHTML = `
+      <div class="pkt-seg"><strong>HEADER (12B)</strong>id=0x0000 · RD=1 · QD=1</div>
+      <div class="pkt-seg"><strong>QNAME (${bytes.length - 16}B)</strong>${qnameParts.join(" ")} 0x00</div>
+      <div class="pkt-seg"><strong>QTYPE (2B)</strong>${qtype} (0x${qtype.toString(16).toUpperCase().padStart(4,"0")})</div>
+      <div class="pkt-seg"><strong>QCLASS (2B)</strong>IN (0x0001)</div>
+    `;
+    hexEl.textContent = hex;
+    meta.innerHTML = `
+      <div class="metric-box"><span>Wire length</span><strong>${bytes.length} B</strong></div>
+      <div class="metric-box"><span>dns= base64url</span><strong style="font-size:0.85rem;color:var(--sky);word-break:break-all;">${b64}</strong></div>
+      <div class="metric-box"><span>Pointer guard</span><strong style="color:var(--ok);">≤ 16 back-jumps</strong></div>
+    `;
+  }
+  document.getElementById("dns-domain").addEventListener("input", buildDns);
+  document.getElementById("dns-type").addEventListener("change", buildDns);
+  document.getElementById("copy-doh").addEventListener("click", (e) => copyText(lastDoh, e.target));
+  buildDns();
+
+  function gradeAuth() {
+    const spf = document.getElementById("spf-in").value.trim();
+    const dmarc = document.getElementById("dmarc-in").value.trim();
+    const tokens = spf.split(/\s+/).filter(Boolean);
+    const spfOk = tokens[0] && tokens[0].toLowerCase() === "v=spf1";
+    let lookups = 0;
+    let allQual = "none";
+    for (const tk of tokens.slice(1)) {
+      const m = tk.replace(/^[+\-~?]/, "").toLowerCase();
+      if (m === "a" || m.startsWith("a:") || m.startsWith("a/") || m === "mx" || m.startsWith("mx:") || m.startsWith("mx/") || m === "ptr" || m.startsWith("ptr:") || m.startsWith("include:") || m.startsWith("exists:") || m.startsWith("redirect=")) lookups++;
+      if (m === "all") allQual = tk.startsWith("-") ? "-all (fail)" : tk.startsWith("~") ? "~all (softfail)" : tk.startsWith("?") ? "?all (neutral)" : "+all (pass!)";
+    }
+    const tags = {};
+    dmarc.split(";").forEach(p => {
+      const idx = p.indexOf("=");
+      if (idx > 0) tags[p.slice(0, idx).trim().toLowerCase()] = p.slice(idx + 1).trim();
+    });
+    const dOk = (tags.v || "").toUpperCase() === "DMARC1";
+    const pol = (tags.p || "missing").toLowerCase();
+    const pct = tags.pct ? parseInt(tags.pct, 10) : 100;
+    let grade = "F";
+    if (dOk && pol === "reject" && pct === 100) grade = (tags.adkim === "s" && tags.aspf === "s") ? "A" : "A-";
+    else if (dOk && pol === "reject") grade = "B";
+    else if (dOk && pol === "quarantine") grade = "B-";
+    else if (dOk && pol === "none") grade = "D";
+
+    document.getElementById("auth-metrics").innerHTML = `
+      <div class="metric-box"><span>SPF valid</span><strong style="color:${spfOk && lookups <= 10 ? "var(--ok)" : "var(--warn)"};">${spfOk ? "yes" : "no"}</strong></div>
+      <div class="metric-box"><span>SPF DNS lookups</span><strong style="color:${lookups <= 10 ? "var(--ok)" : "var(--warn)"};">${lookups} / 10</strong></div>
+      <div class="metric-box"><span>SPF qualifier</span><strong>${allQual}</strong></div>
+      <div class="metric-box"><span>DMARC grade</span><strong style="color:${grade.startsWith("A") ? "var(--ok)" : grade.startsWith("B") ? "var(--brass)" : "var(--warn)"};">${grade} (p=${pol})</strong></div>
+      <div class="metric-box"><span>rua report</span><strong style="font-size:0.85rem;color:var(--sky);">${tags.rua ? "present" : "missing"}</strong></div>
+    `;
+  }
+  document.getElementById("spf-in").addEventListener("input", gradeAuth);
+  document.getElementById("dmarc-in").addEventListener("input", gradeAuth);
+  gradeAuth();
+
+  const fallback = [
+    { number: 3, title: "Add SPF RFC 7208 redirect=, recursive cycle, and 10-lookup limit tests", html_url: "https://github.com/tedin7/bussola/issues/3" },
+    { number: 2, title: "Add BIMI (v=BIMI1) and MTA-STS (v=STSv1) TXT record analyzers", html_url: "https://github.com/tedin7/bussola/issues/2" },
+    { number: 1, title: "Add typed EDNS0 OPT (41) and TLSA (52) / DS (43) resource record support", html_url: "https://github.com/tedin7/bussola/issues/1" }
+  ];
+  function drawIssues(items) {
+    const root = document.getElementById("issues-list");
+    root.innerHTML = "";
+    items.filter(i => !i.pull_request).forEach(it => {
+      const row = document.createElement("div"); row.className = "issue-row";
+      const prompt = `Clone https://github.com/tedin7/bussola, read AGENTS.md and JOIN.md, implement issue #${it.number} ("${it.title}") keeping caps: [] and zero unsafe, run blood check --all-errors, blood lint, and BLOOD_NO_VERDICT_CACHE=1 blood test, then open a PR.`;
+      const left = document.createElement("div");
+      left.innerHTML = `<span class="num">#${it.number}</span>`;
+      const a = document.createElement("a"); a.href = it.html_url; a.target = "_blank"; a.rel = "noopener"; a.textContent = it.title;
+      left.append(a);
+      const btn = document.createElement("button"); btn.className = "btn"; btn.type = "button"; btn.textContent = "Copy agent prompt";
+      btn.addEventListener("click", () => copyText(prompt, btn));
+      row.append(left, btn); root.append(row);
+    });
+  }
+  drawIssues(fallback);
+  fetch("https://api.github.com/repos/tedin7/bussola/issues?state=open&per_page=10")
+    .then(r => r.ok ? r.json() : null)
+    .then(data => { if (Array.isArray(data) && data.length) drawIssues(data); })
+    .catch(() => {});
+})();
+</script>
+</body>
+</html>
