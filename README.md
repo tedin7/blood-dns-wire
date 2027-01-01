@@ -18,6 +18,15 @@
   <a href="https://bloodpkg.org/pkg/tedin7/bussola/"><img src="https://bloodpkg.org/badge/tedin7/bussola.svg" alt="BloodPkg"></a>
 </p>
 
+<p align="center">
+  <a href="https://tedin7.github.io/bussola/">
+    <picture>
+      <source srcset="site/demo.webp" type="image/webp">
+      <img src="site/headline.png" width="800" alt="bussola live demo preview">
+    </picture>
+  </a>
+</p>
+
 Pure-Blood **RFC 1035 DNS wire codec**, **RFC 8484 DNS-over-HTTPS (DoH) query builder**, and **SPF / DMARC / DKIM / email-syntax diagnostic engine**, plus a standalone WebAssembly `cdylib` wrapper (`wasm/`).
 
 > Independent community project, not part of Blood.
