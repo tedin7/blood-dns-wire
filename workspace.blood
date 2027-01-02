@@ -3,4 +3,5 @@ Workspace {
         "."
         "wasm"
     ]
+    toolchain: "0.0.30"
 }
